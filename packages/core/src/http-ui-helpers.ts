@@ -8,6 +8,7 @@ export { escapeHtml, renderFintechShellHtml } from "./ui-shell.ts";
 
 function getConfiguredPorts() {
   return {
+    portal: Number(process.env.PORTAL_PORT ?? 3000),
     p1: Number(process.env.SWITCH_PORT ?? 3001),
     p2: Number(process.env.GATEWAY_PORT ?? 3002),
     p3: Number(process.env.CONSUMER_PORT ?? 3003),
@@ -15,27 +16,51 @@ function getConfiguredPorts() {
   };
 }
 
+/**
+ * Returns a strict CORS allowlist origin. Never reflects arbitrary third-party
+ * subdomains (*.onrender.com / *.hf.space) when credentials are enabled.
+ */
 export function getAllowedCorsOrigin(requestOrigin?: string): string {
-  const { p1, p2, p3, p4 } = getConfiguredPorts();
+  const { portal, p1, p2, p3, p4 } = getConfiguredPorts();
   const allowed = new Set<string>([
+    `http://127.0.0.1:${portal}`,
     `http://127.0.0.1:${p1}`,
     `http://127.0.0.1:${p2}`,
     `http://127.0.0.1:${p3}`,
     `http://127.0.0.1:${p4}`,
+    `http://localhost:${portal}`,
     `http://localhost:${p1}`,
     `http://localhost:${p2}`,
     `http://localhost:${p3}`,
     `http://localhost:${p4}`,
   ]);
-  if (
-    requestOrigin &&
-    (allowed.has(requestOrigin) ||
-      /^https:\/\/[a-z0-9-]+\.(hf\.space|onrender\.com)$/i.test(requestOrigin) ||
-      (process.env.PUBLIC_ORIGIN && requestOrigin === process.env.PUBLIC_ORIGIN))
-  ) {
+
+  const publicOrigin = process.env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "");
+  if (publicOrigin) allowed.add(publicOrigin);
+
+  const renderOrigin = process.env.RENDER_EXTERNAL_URL?.trim().replace(/\/+$/, "");
+  if (renderOrigin) allowed.add(renderOrigin);
+
+  if (requestOrigin && allowed.has(requestOrigin)) {
     return requestOrigin;
   }
-  return `http://127.0.0.1:${p1}`;
+  return publicOrigin || renderOrigin || `http://127.0.0.1:${p1}`;
+}
+
+/**
+ * Shared baseline security headers for HTML and JSON responses.
+ */
+export function buildSecurityHeaders(kind: "html" | "json"): Record<string, string> {
+  const base: Record<string, string> = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+  };
+  if (kind === "html") {
+    base["x-frame-options"] = "SAMEORIGIN";
+    base["content-security-policy"] =
+      "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'";
+  }
+  return base;
 }
 
 export function buildCorsHeaders(requestOrigin?: string): Record<string, string> {
@@ -115,6 +140,7 @@ export function writeJsonResponse(
   applyCorsHeaders(res, requestOrigin);
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
+    ...buildSecurityHeaders("json"),
     ...extraHeaders,
   });
   res.end(JSON.stringify(body, null, 2));
@@ -127,7 +153,10 @@ export function writeHtmlResponse(
   requestOrigin?: string
 ): void {
   applyCorsHeaders(res, requestOrigin);
-  res.writeHead(statusCode, { "content-type": "text/html; charset=utf-8" });
+  res.writeHead(statusCode, {
+    "content-type": "text/html; charset=utf-8",
+    ...buildSecurityHeaders("html"),
+  });
   res.end(html);
 }
 

@@ -1,6 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import { ensureDataDir } from "@fintech/core";
+import { createPortalRouterServer, ensureDataDir } from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -126,6 +126,7 @@ async function main(): Promise<void> {
 
   ensureDataDir(DATA_DIR);
   const targets = parseTargets(process.argv.slice(2));
+  const portalPort = Number(process.env.PORTAL_PORT ?? 3000);
   const switchPort = Number(process.env.SWITCH_PORT ?? 3001);
   const gatewayPort = Number(process.env.GATEWAY_PORT ?? 3002);
   const consumerPort = Number(process.env.CONSUMER_PORT ?? 3003);
@@ -137,6 +138,24 @@ async function main(): Promise<void> {
   if (targets.has("p2")) servers.push(await startGatewayServer(gatewayPort));
   if (targets.has("p3")) servers.push(await startConsumerAppServer(consumerPort));
   if (targets.has("p4")) servers.push(await startMandatesServer(mandatesPort));
+
+  if (targets.size === 4) {
+    const portalServer = createPortalRouterServer({
+      ports: { p1: switchPort, p2: gatewayPort, p3: consumerPort, p4: mandatesPort },
+      mode: "local-portal",
+      environmentLabel: "Local MFE Portal",
+    });
+    await new Promise<void>((resolve, reject) => {
+      portalServer.once("error", reject);
+      portalServer.listen(portalPort, "127.0.0.1", () => {
+        console.log(
+          `[portal]      http://127.0.0.1:${portalPort}/  (Common MFE Host -> /p1/ .. /p4/)`
+        );
+        resolve();
+      });
+    });
+    servers.push(portalServer);
+  }
 
   console.log(
     `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
