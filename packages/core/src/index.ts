@@ -27,5 +27,7 @@ export * from "./dsa-batch-diff.ts";
 export * from "./dsa-dunning-schedule.ts";
 export * from "./dsa-mrr-timeseries.ts";
 export * from "./http-ui-helpers.ts";
+export * from "./portal-ui.ts";
+export * from "./portal-router.ts";
 export * from "./ui-auth.ts";
 export * from "./validators.ts";

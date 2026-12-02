@@ -115,6 +115,23 @@ export class UiAuthStore {
     }
   }
 
+  /**
+   * Computes hardened cookie attributes:
+   * - Scopes Path=/p{1..4}/ in single-port cloud mode so sibling MFEs never receive each other's cookies.
+   * - Adds Secure when running on Render / HTTPS production environments.
+   */
+  private buildCookieAttributes(maxAgeSec: number): string {
+    const isCloudSinglePort = process.env.CLOUD_SINGLE_PORT === "true";
+    const serviceMatch = this.cookieName.match(/^fintech_sess_(p[1-4])$/);
+    const cookiePath = isCloudSinglePort && serviceMatch ? `/${serviceMatch[1]}/` : "/";
+    const isSecure =
+      process.env.RENDER === "true" ||
+      process.env.NODE_ENV === "production" ||
+      process.env.COOKIE_SECURE === "true";
+    const secureAttr = isSecure ? "; Secure" : "";
+    return `HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=${maxAgeSec}${secureAttr}`;
+  }
+
   public login(
     username: string,
     password: string
@@ -153,7 +170,7 @@ export class UiAuthStore {
       );
 
     const maxAgeSec = Math.floor(this.sessionTtlMs / 1000);
-    const setCookieHeader = `${this.cookieName}=${encodeURIComponent(rawToken)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}`;
+    const setCookieHeader = `${this.cookieName}=${encodeURIComponent(rawToken)}; ${this.buildCookieAttributes(maxAgeSec)}`;
 
     return {
       user: { username: row.username, role: row.role, displayName: row.display_name },
@@ -197,6 +214,6 @@ export class UiAuthStore {
         .prepare(`DELETE FROM ui_sessions WHERE token_hash = ?`)
         .run(hashSessionToken(rawToken));
     }
-    return `${this.cookieName}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+    return `${this.cookieName}=; ${this.buildCookieAttributes(0)}`;
   }
 }

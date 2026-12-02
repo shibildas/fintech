@@ -248,9 +248,12 @@ export function renderFintechShellHtml(params: {
         <div class="sub">${safeSubtitle}</div>
       </div>
       ${tabsHtml ? `<div><div class="side-section-title">Workspace</div><nav class="side-nav">${tabsHtml}</nav></div>` : ""}
-      <div>
+      <div id="sideMicroservices">
         <div class="side-section-title">Microservices</div>
-        <nav class="side-nav">${serviceLinksHtml}</nav>
+        <nav class="side-nav">
+          ${isCloud ? `<a class="svc-link" href="/">← All Projects</a>` : ""}
+          ${serviceLinksHtml}
+        </nav>
       </div>
       <div class="user-box">
         <div class="user-box-top">
@@ -289,6 +292,10 @@ export function renderFintechShellHtml(params: {
 
   <script>
     (function () {
+      if (new URLSearchParams(location.search).get("embed") === "1") {
+        const ms = document.getElementById("sideMicroservices");
+        if (ms) ms.classList.add("hidden");
+      }
       const m = location.pathname.match(/^\\/(p[1-4])(\\/|$)/);
       if (!m) return;
       const prefix = "/" + m[1];

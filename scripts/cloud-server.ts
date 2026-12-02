@@ -1,6 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import { ensureDataDir } from "@fintech/core";
+import { createPortalRouterServer, ensureDataDir } from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -10,15 +10,16 @@ import {
 import { createPersistentMandatesContext, MandatesHttpServer } from "@fintech/project4-mandates";
 
 /**
- * Single-Port Cloud Entrypoint for Hugging Face Spaces (PORT=7860) / Render / Koyeb.
+ * Single-Port Cloud Entrypoint for Render / Hugging Face Spaces (PORT=7860) / Koyeb.
  *
- * Mounts all 4 isolated microservices behind one public HTTP server on 0.0.0.0:$PORT:
- *   /        -> 302 redirect to /p1/
- *   /health  -> aggregated health check
- *   /p1/*    -> Project 1 Switch (:13001)
- *   /p2/*    -> Project 2 Gateway (:13002)
- *   /p3/*    -> Project 3 Consumer & Risk (:13003)
- *   /p4/*    -> Project 4 Mandates & Subscriptions (:13004)
+ * Mounts the Common MFE Portal Host + all 4 isolated microservices behind one public HTTP server:
+ *   /                   -> Common MFE Portal & App Shell
+ *   /health             -> aggregated health check
+ *   /api/portal/status  -> live per-service health probes (no secrets)
+ *   /p1/*               -> Project 1 Switch
+ *   /p2/*               -> Project 2 Gateway
+ *   /p3/*               -> Project 3 Consumer & Risk
+ *   /p4/*               -> Project 4 Mandates & Subscriptions
  */
 
 process.env.CLOUD_SINGLE_PORT = "true";
@@ -34,35 +35,6 @@ function listenLocal(server: http.Server, port: number): Promise<number> {
       resolve(addr.port);
     });
   });
-}
-
-function proxyRequest(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  targetPort: number,
-  targetPath: string
-): void {
-  const headers: http.OutgoingHttpHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
-  const upstream = http.request(
-    {
-      hostname: "127.0.0.1",
-      port: targetPort,
-      method: req.method,
-      path: targetPath,
-      headers,
-    },
-    (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers);
-      upRes.pipe(res);
-    }
-  );
-  upstream.on("error", (err) => {
-    if (!res.headersSent) {
-      res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: `Upstream unavailable: ${err.message}` }));
-    }
-  });
-  req.pipe(upstream);
 }
 
 async function main(): Promise<void> {
@@ -106,41 +78,12 @@ async function main(): Promise<void> {
     p4: await listenLocal(s4, 0),
   };
 
-  // 5. Public Single-Port Router on 0.0.0.0:$PORT
-  const publicServer = http.createServer((req, res) => {
-    const rawUrl = req.url ?? "/";
-    if (rawUrl === "/" || rawUrl === "") {
-      res.writeHead(302, { location: "/p1/" });
-      res.end();
-      return;
-    }
-    if (rawUrl === "/health") {
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(
-        JSON.stringify({
-          status: "UP",
-          mode: "cloud-single-port",
-          routes: ["/p1/", "/p2/", "/p3/", "/p4/"],
-        })
-      );
-      return;
-    }
-
-    const match = rawUrl.match(/^\/(p[1-4])(\/.*|\?.*)?$/);
-    if (!match) {
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: "Not Found. Visit /p1/, /p2/, /p3/, or /p4/." }));
-      return;
-    }
-
-    const service = match[1] as keyof typeof ports;
-    const rest = match[2] ?? "";
-    if (rest === "" || rest.startsWith("?")) {
-      res.writeHead(302, { location: `/${service}/${rest}` });
-      res.end();
-      return;
-    }
-    proxyRequest(req, res, ports[service], rest);
+  // 5. Public Single-Port Common MFE Portal & Reverse Proxy on 0.0.0.0:$PORT
+  const publicServer = createPortalRouterServer({
+    ports,
+    mode: "cloud-single-port",
+    environmentLabel:
+      process.env.RENDER === "true" ? "Render Cloud MFE Host" : "Single-Port MFE Host",
   });
 
   await new Promise<void>((resolve, reject) => {
