@@ -30,10 +30,13 @@ function closeServer(server: http.Server): Promise<void> {
 describe("Common MFE Portal UI & Security Hardening", () => {
   it("Renders all 4 microfrontends and strictly allowlists ?app= initialApp", () => {
     const cleanHtml = renderPortalShellHtml({ initialApp: "p2" });
-    assert.ok(cleanHtml.includes("P1 Switch"));
-    assert.ok(cleanHtml.includes("P2 Gateway"));
-    assert.ok(cleanHtml.includes("P3 Consumer"));
-    assert.ok(cleanHtml.includes("P4 Mandates"));
+    assert.ok(cleanHtml.includes("Central Switch"));
+    assert.ok(cleanHtml.includes("Payment Gateway"));
+    assert.ok(cleanHtml.includes("Consumer &amp; Risk"));
+    assert.ok(cleanHtml.includes("Mandates"));
+    assert.ok(!cleanHtml.includes("SQLite"));
+    assert.ok(!cleanHtml.includes("HttpOnly"));
+    assert.ok(!cleanHtml.includes("Render-ready"));
     assert.ok(
       cleanHtml.includes('sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"')
     );
@@ -62,7 +65,9 @@ describe("Common MFE Portal UI & Security Hardening", () => {
       });
       assert.ok(html.includes('id="sideMicroservices"'));
       assert.ok(html.includes('get("embed") === "1"'));
-      assert.ok(html.includes("← All Projects"));
+      assert.ok(html.includes("← All Workspaces"));
+      assert.ok(!html.includes("Fintech Infrastructure Stack"));
+      assert.ok(!html.includes(">Microservices<"));
     } finally {
       if (prev === undefined) delete process.env.CLOUD_SINGLE_PORT;
       else process.env.CLOUD_SINGLE_PORT = prev;
@@ -178,7 +183,7 @@ describe("Common MFE Portal UI & Security Hardening", () => {
       assert.equal(rootRes.headers.get("referrer-policy"), "same-origin");
       assert.ok(rootRes.headers.get("content-security-policy")?.includes("frame-ancestors 'self'"));
       const rootBody = await rootRes.text();
-      assert.ok(rootBody.includes("Payments &amp; Fintech Microfrontend Portal"));
+      assert.ok(rootBody.includes("Choose a workspace"));
       assert.ok(!rootBody.includes("javascript:alert(1)"));
 
       // 2. Aggregated Health & Status API (no secrets)
