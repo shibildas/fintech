@@ -30,10 +30,13 @@ function closeServer(server: http.Server): Promise<void> {
 describe("Common MFE Portal UI & Security Hardening", () => {
   it("Renders all 4 microfrontends and strictly allowlists ?app= initialApp", () => {
     const cleanHtml = renderPortalShellHtml({ initialApp: "p2" });
-    assert.ok(cleanHtml.includes("P1 Switch"));
-    assert.ok(cleanHtml.includes("P2 Gateway"));
-    assert.ok(cleanHtml.includes("P3 Consumer"));
-    assert.ok(cleanHtml.includes("P4 Mandates"));
+    assert.ok(cleanHtml.includes("Central Switch"));
+    assert.ok(cleanHtml.includes("Payment Gateway"));
+    assert.ok(cleanHtml.includes("Consumer &amp; Risk"));
+    assert.ok(cleanHtml.includes("Mandates"));
+    assert.ok(!cleanHtml.includes("SQLite"));
+    assert.ok(!cleanHtml.includes("HttpOnly"));
+    assert.ok(!cleanHtml.includes("Render-ready"));
     assert.ok(
       cleanHtml.includes('sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"')
     );
@@ -178,7 +181,7 @@ describe("Common MFE Portal UI & Security Hardening", () => {
       assert.equal(rootRes.headers.get("referrer-policy"), "same-origin");
       assert.ok(rootRes.headers.get("content-security-policy")?.includes("frame-ancestors 'self'"));
       const rootBody = await rootRes.text();
-      assert.ok(rootBody.includes("Payments &amp; Fintech Microfrontend Portal"));
+      assert.ok(rootBody.includes("Choose a workspace"));
       assert.ok(!rootBody.includes("javascript:alert(1)"));
 
       // 2. Aggregated Health & Status API (no secrets)
