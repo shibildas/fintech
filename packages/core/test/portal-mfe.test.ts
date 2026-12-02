@@ -65,7 +65,9 @@ describe("Common MFE Portal UI & Security Hardening", () => {
       });
       assert.ok(html.includes('id="sideMicroservices"'));
       assert.ok(html.includes('get("embed") === "1"'));
-      assert.ok(html.includes("← All Projects"));
+      assert.ok(html.includes("← All Workspaces"));
+      assert.ok(!html.includes("Fintech Infrastructure Stack"));
+      assert.ok(!html.includes(">Microservices<"));
     } finally {
       if (prev === undefined) delete process.env.CLOUD_SINGLE_PORT;
       else process.env.CLOUD_SINGLE_PORT = prev;

@@ -225,7 +225,7 @@ export function renderFintechShellHtml(params: {
 <body>
   <div id="authGate">
     <form class="login-card" onsubmit="handleUiLogin(event)">
-      <div class="brand-mark">Fintech Infrastructure Stack</div>
+      <div class="brand-mark">Fintech Workspace</div>
       <h1>${safeTitle}</h1>
       <p class="sub">${safeSubtitle}</p>
       ${hintsHtml ? `<div class="acct-list">${hintsHtml}</div>` : ""}
@@ -249,9 +249,9 @@ export function renderFintechShellHtml(params: {
       </div>
       ${tabsHtml ? `<div><div class="side-section-title">Workspace</div><nav class="side-nav">${tabsHtml}</nav></div>` : ""}
       <div id="sideMicroservices">
-        <div class="side-section-title">Microservices</div>
+        <div class="side-section-title">Workspaces</div>
         <nav class="side-nav">
-          ${isCloud ? `<a class="svc-link" href="/">← All Projects</a>` : ""}
+          ${isCloud ? `<a class="svc-link" href="/">← All Workspaces</a>` : ""}
           ${serviceLinksHtml}
         </nav>
       </div>
