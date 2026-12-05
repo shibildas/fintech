@@ -3,8 +3,11 @@ import { DatabaseSync } from "node:sqlite";
 import {
   AuditLogger,
   DeviceRequestReplayGuard,
+  isValidMlDsa65PublicKeyPem,
   verifyDeviceSignature,
+  verifyHybridDeviceSignature,
   maskAccountNumber,
+  type DeviceKeyAlgorithm,
 } from "@fintech/core";
 import type { BankCoreSimulator } from "@fintech/project1-switch";
 
@@ -40,6 +43,8 @@ export interface BoundDeviceRecord {
   device_id: string;
   customer_id: string;
   public_key_pem: string;
+  key_algorithm: DeviceKeyAlgorithm;
+  pq_public_key_pem: string | null;
   device_model: string;
   status: "ACTIVE" | "RETIRED";
   bound_at: string;
@@ -92,6 +97,8 @@ export class ConsumerPspBackend {
         device_id TEXT PRIMARY KEY,
         customer_id TEXT NOT NULL,
         public_key_pem TEXT NOT NULL,
+        key_algorithm TEXT NOT NULL DEFAULT 'ed25519',
+        pq_public_key_pem TEXT,
         device_model TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'RETIRED')),
         bound_at TEXT NOT NULL,
@@ -112,6 +119,26 @@ export class ConsumerPspBackend {
         UNIQUE (customer_id, bank_id, account_number)
       );
     `);
+
+    this.ensureBoundDevicesPqcColumns();
+  }
+
+  /**
+   * Backward-compatible migration for existing SQLite DBs created before crypto-agility columns.
+   */
+  private ensureBoundDevicesPqcColumns(): void {
+    const cols = this.db.prepare(`PRAGMA table_info(bound_devices)`).all() as Array<{
+      name: string;
+    }>;
+    const names = new Set(cols.map((c) => c.name));
+    if (!names.has("key_algorithm")) {
+      this.db.exec(
+        `ALTER TABLE bound_devices ADD COLUMN key_algorithm TEXT NOT NULL DEFAULT 'ed25519'`
+      );
+    }
+    if (!names.has("pq_public_key_pem")) {
+      this.db.exec(`ALTER TABLE bound_devices ADD COLUMN pq_public_key_pem TEXT`);
+    }
   }
 
   public registerBank(bank: BankCoreSimulator): void {
@@ -182,6 +209,8 @@ export class ConsumerPspBackend {
     customerId: string;
     deviceId: string;
     publicKeyPem: string;
+    keyAlgorithm?: DeviceKeyAlgorithm;
+    pqPublicKeyPem?: string;
     deviceModel: string;
     now?: Date;
   }): {
@@ -191,6 +220,20 @@ export class ConsumerPspBackend {
   } {
     const now = params.now ?? new Date();
     const nowIso = now.toISOString();
+    const keyAlgorithm: DeviceKeyAlgorithm = params.keyAlgorithm ?? "ed25519";
+    const pqPublicKeyPem = params.pqPublicKeyPem ?? null;
+
+    if (keyAlgorithm === "ed25519+ml-dsa-65") {
+      if (!pqPublicKeyPem || !isValidMlDsa65PublicKeyPem(pqPublicKeyPem)) {
+        throw Object.assign(
+          new Error(
+            "Valid ML-DSA-65 public key PEM is required for hybrid ed25519+ml-dsa-65 binding"
+          ),
+          { statusCode: 400 }
+        );
+      }
+    }
+
     const customer = this.getCustomer(params.customerId);
     if (!customer) {
       throw new Error(`Customer "${params.customerId}" not found`);
@@ -217,16 +260,27 @@ export class ConsumerPspBackend {
     this.db
       .prepare(
         `INSERT INTO bound_devices (
-          device_id, customer_id, public_key_pem, device_model, status, bound_at, retired_at
-        ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, NULL)
+          device_id, customer_id, public_key_pem, key_algorithm, pq_public_key_pem,
+          device_model, status, bound_at, retired_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, NULL)
         ON CONFLICT(device_id) DO UPDATE SET
           public_key_pem = excluded.public_key_pem,
+          key_algorithm = excluded.key_algorithm,
+          pq_public_key_pem = excluded.pq_public_key_pem,
           device_model = excluded.device_model,
           status = 'ACTIVE',
           bound_at = excluded.bound_at,
           retired_at = NULL`
       )
-      .run(params.deviceId, params.customerId, params.publicKeyPem, params.deviceModel, nowIso);
+      .run(
+        params.deviceId,
+        params.customerId,
+        params.publicKeyPem,
+        keyAlgorithm,
+        pqPublicKeyPem,
+        params.deviceModel,
+        nowIso
+      );
 
     this.db
       .prepare(
@@ -243,6 +297,7 @@ export class ConsumerPspBackend {
       oldValue: retiredPreviousDeviceId ? { active_device_id: retiredPreviousDeviceId } : undefined,
       newValue: {
         active_device_id: params.deviceId,
+        key_algorithm: keyAlgorithm,
         new_device_cooling_until: coolingUntilIso,
       },
       requestId: `REQ-DEV-${params.deviceId}`,
@@ -257,7 +312,8 @@ export class ConsumerPspBackend {
   }
 
   /**
-   * Verifies every device-signed API request using Ed25519 + monotonic timestamp/nonce replay guard.
+   * Verifies every device-signed API request using crypto-agile Ed25519 or hybrid
+   * Ed25519 + ML-DSA-65 verification plus monotonic timestamp/nonce replay guard.
    */
   public verifyDeviceSignedRequest(params: {
     deviceId: string;
@@ -265,6 +321,7 @@ export class ConsumerPspBackend {
     nonce: string;
     payload: string;
     signatureBase64: string;
+    pqSignatureBase64?: string;
     now?: Date;
   }): { customer: CustomerRecord; device: BoundDeviceRecord } {
     const nowMs = (params.now ?? new Date()).getTime();
@@ -292,16 +349,40 @@ export class ConsumerPspBackend {
       );
     }
 
-    const sigValid = verifyDeviceSignature({
-      deviceId: params.deviceId,
-      timestampMs: params.timestampMs,
-      nonce: params.nonce,
-      payload: params.payload,
-      signatureBase64: params.signatureBase64,
-      publicKeyPem: device.public_key_pem,
-    });
-    if (!sigValid) {
-      throw Object.assign(new Error("Invalid Ed25519 device signature"), { statusCode: 401 });
+    if (device.key_algorithm === "ed25519+ml-dsa-65") {
+      if (!params.pqSignatureBase64) {
+        throw Object.assign(
+          new Error("Post-quantum ML-DSA-65 signature required (downgrade rejected)"),
+          { statusCode: 401 }
+        );
+      }
+      const hybridValid = verifyHybridDeviceSignature({
+        deviceId: params.deviceId,
+        timestampMs: params.timestampMs,
+        nonce: params.nonce,
+        payload: params.payload,
+        signatureBase64: params.signatureBase64,
+        pqSignatureBase64: params.pqSignatureBase64,
+        classicalPublicKeyPem: device.public_key_pem,
+        pqPublicKeyPem: device.pq_public_key_pem ?? "",
+      });
+      if (!hybridValid) {
+        throw Object.assign(new Error("Invalid hybrid Ed25519+ML-DSA-65 device signature"), {
+          statusCode: 401,
+        });
+      }
+    } else {
+      const sigValid = verifyDeviceSignature({
+        deviceId: params.deviceId,
+        timestampMs: params.timestampMs,
+        nonce: params.nonce,
+        payload: params.payload,
+        signatureBase64: params.signatureBase64,
+        publicKeyPem: device.public_key_pem,
+      });
+      if (!sigValid) {
+        throw Object.assign(new Error("Invalid Ed25519 device signature"), { statusCode: 401 });
+      }
     }
 
     return { customer: this.getCustomer(device.customer_id)!, device };
