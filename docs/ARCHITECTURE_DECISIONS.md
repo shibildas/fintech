@@ -71,3 +71,24 @@ This document captures the **Three Hardest Engineering Decisions & What We Rejec
 - **Engineered an ISO 8583 UPI Central Switch & Double-Entry Ledger** sustaining **1,270 TPS (`p95 = 1.05ms`)**, with SQLite trigger-enforced append-only postings, `DEBIT_UNKNOWN -> CHK` timeout recovery, `0420` auto-reversals, T+1 multilateral netting ($\le B - 1$ transfers), and $O(N)$ 3-way reconciliation.
 - **Architected an isolated PCI-DSS Token Vault (`AES-256-GCM`, 0 raw PAN leaks in 100-payment Grep Test)** and Juspay-style **Smart Acquirer Router** with rolling health scores, technical-only failover, dual-secret overlap key rotation, and at-least-once signed webhooks (`1m–24h` exponential backoff).
 - **Designed a `<100ms` Real-Time Fraud Engine & Kill-Safe Recurring Billing Executor** featuring Ed25519 device binding, Two-Heaps 30-day running median anomaly detection, schema-validated AST rules in Shadow Mode, RBI 24h pre-debit notice gating, Day 1/3/7 dunning with Pay-Now recovery, and **10,000 due cycles processed in `14.6ms` with zero duplicate debits**.
+
+---
+
+## 4. Post-Quantum Cryptography (PQC) & AI-Threat Readiness ADR
+
+### Context
+Global regulators and payment networks are planning multi-year transitions to NIST Post-Quantum Cryptography (PQC) standards while defending against AI-driven fraud (deepfake onboarding, automated UPI Collect scams, and adversarial velocity probing).
+
+### Cryptographic Inventory & Quantum Risk
+- **Quantum-Resistant Today (Grover-Safe):** `AES-256-GCM` (Project 2 PCI PAN Vault), `HMAC-SHA256` (Project 2 signed webhooks), `SHA-256` (Project 4 e-NACH batch checksums), and salted `scrypt` (user/admin auth). Grover's algorithm halves symmetric key strength ($256 \to 128$-bit), which remains NIST-safe.
+- **Quantum-Vulnerable (Shor's Algorithm / Harvest Now, Decrypt Later):** Classical `Ed25519` device signatures (Project 3) and classical TLS key exchange (`ECDHE`/`RSA`).
+
+### Decision — Crypto-Agile Hybrid PQC (Native Node 24 OpenSSL 3.5)
+1. **Hybrid Device Signatures (`ed25519+ml-dsa-65` — NIST FIPS 204):**
+   - Implemented `packages/core/src/pqc-hybrid-auth.ts` with zero external dependencies using native Node 24 `ml-dsa-65` (`3,309`-byte signatures) paired with `Ed25519` under strict **AND-composition** (both signatures must pass; domain-separated signing prefix prevents cross-protocol reuse).
+   - Extended Project 3 `bound_devices` with backward-compatible `key_algorithm` (`ed25519` | `ed25519+ml-dsa-65`) and `pq_public_key_pem` columns. Devices bound as hybrid reject classical-only requests (`401` downgrade defense).
+2. **Hybrid Key Encapsulation (`x25519+ml-kem-768` — NIST FIPS 203):**
+   - Implemented `encapsulateHybridSecret` / `decapsulateHybridSecret` combining `X25519` ECDH + `ML-KEM-768` (`1,088`-byte ciphertext) through `HKDF-SHA256` to derive 32-byte AES-256 keys resistant to *Harvest Now, Decrypt Later* attacks.
+3. **AI-Threat Defense Roadmap (Project 3 Risk Engine):**
+   - Retain deterministic Safe JSON AST hard rules for regulatory limits, Two-Heaps running median for behavioral ticket-size anomalies, and `SHADOW` mode + `risk_feature_snapshots` for safe offline replay of ML fraud models before live promotion.
+   - Next-phase extensions: Union-Find / graph mule-ring clustering (shared device/IP/beneficiary accounts) and hardware device attestation.
