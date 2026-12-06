@@ -35,3 +35,5 @@ export * from "./jwt-auth.ts";
 export * from "./metrics.ts";
 export * from "./event-stream.ts";
 export * from "./validators.ts";
+export * from "./database-adapter.ts";
+export * from "./postgres-schema.ts";

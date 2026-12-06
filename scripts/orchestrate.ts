@@ -1,6 +1,13 @@
 import http from "node:http";
 import path from "node:path";
-import { createPortalRouterServer, ensureDataDir } from "@fintech/core";
+import {
+  createDatabaseAdapter,
+  createPortalRouterServer,
+  ensureDataDir,
+  initCoreStorageSchema,
+  isPostgresUrl,
+  type FintechDbAdapter,
+} from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -125,6 +132,16 @@ async function main(): Promise<void> {
   }
 
   ensureDataDir(DATA_DIR);
+  let externalDbAdapter: FintechDbAdapter | null = null;
+  if (isPostgresUrl(process.env.DATABASE_URL)) {
+    externalDbAdapter = createDatabaseAdapter();
+    const health = await externalDbAdapter.ping();
+    await initCoreStorageSchema(externalDbAdapter);
+    console.log(
+      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms)`
+    );
+  }
+
   const targets = parseTargets(process.argv.slice(2));
   const portalPort = Number(process.env.PORTAL_PORT ?? 3000);
   const switchPort = Number(process.env.SWITCH_PORT ?? 3001);
@@ -158,22 +175,33 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
+    externalDbAdapter
+      ? `\nFintech stack orchestrator ready (PostgreSQL active: ${externalDbAdapter.redactedTarget}). Press Ctrl+C to stop.`
+      : `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
   );
 
   let isShuttingDown = false;
+  const closeExternalDb = async () => {
+    if (externalDbAdapter) {
+      await externalDbAdapter.close().catch(() => undefined);
+    }
+  };
+
   const shutdown = (signal: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
     console.log(`\nReceived ${signal}, gracefully shutting down ${servers.length} server(s)...`);
     let pending = servers.length;
-    if (pending === 0) process.exit(0);
+    if (pending === 0) {
+      void closeExternalDb().finally(() => process.exit(0));
+      return;
+    }
 
     const forceTimer = setTimeout(() => {
       for (const server of servers) {
         server.closeAllConnections?.();
       }
-      process.exit(0);
+      void closeExternalDb().finally(() => process.exit(0));
     }, 5_000);
     forceTimer.unref();
 
@@ -182,7 +210,7 @@ async function main(): Promise<void> {
         pending -= 1;
         if (pending === 0) {
           clearTimeout(forceTimer);
-          process.exit(0);
+          void closeExternalDb().finally(() => process.exit(0));
         }
       });
       server.closeIdleConnections?.();
