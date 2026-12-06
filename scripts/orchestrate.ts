@@ -1,12 +1,11 @@
 import http from "node:http";
 import path from "node:path";
 import {
-  createDatabaseAdapter,
   createPortalRouterServer,
   ensureDataDir,
   initCoreStorageSchema,
   isPostgresUrl,
-  type FintechDbAdapter,
+  SqlitePostgresSyncManager,
 } from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
@@ -132,13 +131,14 @@ async function main(): Promise<void> {
   }
 
   ensureDataDir(DATA_DIR);
-  let externalDbAdapter: FintechDbAdapter | null = null;
+  let dbSyncManager: SqlitePostgresSyncManager | null = null;
   if (isPostgresUrl(process.env.DATABASE_URL)) {
-    externalDbAdapter = createDatabaseAdapter();
-    const health = await externalDbAdapter.ping();
-    await initCoreStorageSchema(externalDbAdapter);
+    dbSyncManager = new SqlitePostgresSyncManager({ dataDir: DATA_DIR });
+    const health = await dbSyncManager.primaryAdapter.ping();
+    await initCoreStorageSchema(dbSyncManager.primaryAdapter);
+    const hydrated = await dbSyncManager.hydrateAll();
     console.log(
-      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms)`
+      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms | hydrated ${hydrated.restoredFiles.length} SQLite DBs)`
     );
   }
 
@@ -174,16 +174,24 @@ async function main(): Promise<void> {
     servers.push(portalServer);
   }
 
+  if (dbSyncManager) {
+    const initialSync = await dbSyncManager.syncAllNow();
+    dbSyncManager.startPeriodicSync(10_000);
+    console.log(
+      `[db:sync]     Synced ${initialSync.syncedFiles.length} DatabaseSync file(s) to PostgreSQL (periodic sync every 10s)`
+    );
+  }
+
   console.log(
-    externalDbAdapter
-      ? `\nFintech stack orchestrator ready (PostgreSQL active: ${externalDbAdapter.redactedTarget}). Press Ctrl+C to stop.`
+    dbSyncManager
+      ? `\nFintech stack orchestrator ready (PostgreSQL sync active: ${dbSyncManager.primaryAdapter.redactedTarget}). Press Ctrl+C to stop.`
       : `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
   );
 
   let isShuttingDown = false;
   const closeExternalDb = async () => {
-    if (externalDbAdapter) {
-      await externalDbAdapter.close().catch(() => undefined);
+    if (dbSyncManager) {
+      await dbSyncManager.stopAndClose().catch(() => undefined);
     }
   };
 

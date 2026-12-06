@@ -1,12 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   createDatabaseAdapter,
   initCoreStorageSchema,
   isPostgresUrl,
   redactDatabaseUrl,
   resolveDatabaseConfig,
+  SqlitePostgresSyncManager,
   translateSqliteToPostgresSql,
 } from "../src/index.ts";
 
@@ -137,6 +142,89 @@ test("SqliteDbAdapter enforces append-only ledger triggers and atomic transactio
   await db.close();
 });
 
+test("SqlitePostgresSyncManager syncs DatabaseSync files with vault isolation and hydrates after disk wipe", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fintech-sync-unit-"));
+  const primaryBacking = createDatabaseAdapter({ env: {}, sqlitePath: ":memory:" });
+  const vaultBacking = createDatabaseAdapter({ env: {}, sqlitePath: ":memory:" });
+
+  const writer = new SqlitePostgresSyncManager({
+    dataDir: tmpDir,
+    primaryAdapter: primaryBacking,
+    vaultAdapter: vaultBacking,
+  });
+  const reader = new SqlitePostgresSyncManager({
+    dataDir: tmpDir,
+    primaryAdapter: primaryBacking,
+    vaultAdapter: vaultBacking,
+  });
+
+  try {
+    const switchDb = new DatabaseSync(path.join(tmpDir, "p1-switch.sqlite"));
+    switchDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE txns (rrn TEXT PRIMARY KEY, amount_paise INTEGER NOT NULL);
+      INSERT INTO txns (rrn, amount_paise) VALUES ('RRN-UNIT-1', 75000);
+    `);
+    switchDb.close();
+
+    const vaultDb = new DatabaseSync(path.join(tmpDir, "p2-vault.sqlite"));
+    vaultDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE vault_tokens (token TEXT PRIMARY KEY, last4 TEXT NOT NULL);
+      INSERT INTO vault_tokens (token, last4) VALUES ('tok_unit_1', '1111');
+    `);
+    vaultDb.close();
+
+    // Sync once -> uploads both, routed to separate primary vs vault adapters
+    const sync1 = await writer.syncAllNow();
+    assert.deepEqual(sync1.syncedFiles.sort(), ["p1-switch.sqlite", "p2-vault.sqlite"]);
+
+    // Verify physical PCI Vault isolation between adapters
+    const primaryRows = await primaryBacking.query<{ db_name: string }>(
+      `SELECT db_name FROM fintech_sqlite_snapshots`
+    );
+    const vaultRows = await vaultBacking.query<{ db_name: string }>(
+      `SELECT db_name FROM fintech_sqlite_snapshots`
+    );
+    assert.deepEqual(
+      primaryRows.map((r) => r.db_name),
+      ["p1-switch.sqlite"]
+    );
+    assert.deepEqual(
+      vaultRows.map((r) => r.db_name),
+      ["p2-vault.sqlite"]
+    );
+
+    // Second sync deduplicates via SHA-256
+    const sync2 = await writer.syncAllNow();
+    assert.equal(sync2.syncedFiles.length, 0);
+    assert.equal(sync2.skippedFiles.length, 2);
+
+    // Wipe disk and hydrate back into DatabaseSync
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const hydrated = await reader.hydrateAll();
+    assert.deepEqual(hydrated.restoredFiles.sort(), ["p1-switch.sqlite", "p2-vault.sqlite"]);
+
+    const restoredSwitch = new DatabaseSync(path.join(tmpDir, "p1-switch.sqlite"));
+    const row1 = restoredSwitch
+      .prepare(`SELECT amount_paise FROM txns WHERE rrn = ?`)
+      .get("RRN-UNIT-1") as { amount_paise: number };
+    assert.equal(row1.amount_paise, 75000);
+    restoredSwitch.close();
+
+    const restoredVault = new DatabaseSync(path.join(tmpDir, "p2-vault.sqlite"));
+    const row2 = restoredVault
+      .prepare(`SELECT last4 FROM vault_tokens WHERE token = ?`)
+      .get("tok_unit_1") as { last4: string };
+    assert.equal(row2.last4, "1111");
+    restoredVault.close();
+  } finally {
+    await primaryBacking.close();
+    await vaultBacking.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test(
   "Live PostgreSQL adapter via DATABASE_URL executes schema, transactions, and immutability triggers",
   { skip: !isPostgresUrl(process.env.DATABASE_URL) },
@@ -225,6 +313,77 @@ test(
       assert.equal(shouldNotExist, undefined);
     } finally {
       await db.close();
+    }
+  }
+);
+
+test(
+  "SqlitePostgresSyncManager syncs DatabaseSync files to PostgreSQL and hydrates cleanly after disk wipe",
+  { skip: !isPostgresUrl(process.env.DATABASE_URL) },
+  async () => {
+    const runId = `synctest-${crypto.randomBytes(4).toString("hex")}-`;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fintech-pg-sync-"));
+    const switchFile = `${runId}p1-switch.sqlite`;
+    const vaultFile = `${runId}p2-vault.sqlite`;
+
+    const writerManager = new SqlitePostgresSyncManager({ dataDir: tmpDir });
+    const readerManager = new SqlitePostgresSyncManager({ dataDir: tmpDir });
+
+    try {
+      // 1. Write real WAL-mode DatabaseSync data locally
+      const switchDb = new DatabaseSync(path.join(tmpDir, switchFile));
+      switchDb.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE switch_txns (rrn TEXT PRIMARY KEY, amount_paise INTEGER NOT NULL);
+        INSERT INTO switch_txns (rrn, amount_paise) VALUES ('RRN-SYNC-001', 42500);
+      `);
+      switchDb.close();
+
+      const vaultDb = new DatabaseSync(path.join(tmpDir, vaultFile));
+      vaultDb.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE vault_tokens (token TEXT PRIMARY KEY, last4 TEXT NOT NULL);
+        INSERT INTO vault_tokens (token, last4) VALUES ('tok_sync_99', '4242');
+      `);
+      vaultDb.close();
+
+      // 2. Sync to live PostgreSQL + verify SHA-256 deduplication on 2nd sync
+      const firstSync = await writerManager.syncAllNow({ prefix: runId });
+      assert.equal(firstSync.syncedFiles.length, 2);
+
+      const secondSync = await writerManager.syncAllNow({ prefix: runId });
+      assert.equal(secondSync.syncedFiles.length, 0);
+      assert.equal(secondSync.skippedFiles.length, 2);
+
+      // 3. Simulate ephemeral container wipe (delete entire local directory)
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      assert.equal(fs.existsSync(tmpDir), false);
+
+      // 4. Hydrate from PostgreSQL and verify DatabaseSync reads exact restored rows
+      const hydrated = await readerManager.hydrateAll({ prefix: runId });
+      assert.equal(hydrated.restoredFiles.length, 2);
+
+      const restoredSwitch = new DatabaseSync(path.join(tmpDir, switchFile));
+      const txnRow = restoredSwitch
+        .prepare(`SELECT rrn, amount_paise FROM switch_txns WHERE rrn = ?`)
+        .get("RRN-SYNC-001") as { rrn: string; amount_paise: number };
+      assert.equal(txnRow.amount_paise, 42500);
+      restoredSwitch.close();
+
+      const restoredVault = new DatabaseSync(path.join(tmpDir, vaultFile));
+      const tokRow = restoredVault
+        .prepare(`SELECT token, last4 FROM vault_tokens WHERE token = ?`)
+        .get("tok_sync_99") as { token: string; last4: string };
+      assert.equal(tokRow.last4, "4242");
+      restoredVault.close();
+    } finally {
+      // Clean up temporary test snapshots from PostgreSQL and local disk
+      await readerManager.primaryAdapter
+        .execute(`DELETE FROM fintech_sqlite_snapshots WHERE db_name LIKE ?`, [`${runId}%`])
+        .catch(() => undefined);
+      await writerManager.stopAndClose().catch(() => undefined);
+      await readerManager.primaryAdapter.close().catch(() => undefined);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
 );
