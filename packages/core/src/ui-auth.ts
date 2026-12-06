@@ -2,6 +2,12 @@ import crypto from "node:crypto";
 import type http from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { validateUsername, validatePassword } from "./validators.ts";
+import {
+  extractBearerToken,
+  issueAccessToken,
+  verifyAccessToken,
+  type IssuedJwtToken,
+} from "./jwt-auth.ts";
 
 /**
  * Per-Service UI Authentication & Session Store
@@ -179,9 +185,70 @@ export class UiAuthStore {
     };
   }
 
+  /**
+   * Derives a stable service scope identifier (e.g. `p1`..`p4`) from the cookie name.
+   */
+  public getServiceScope(): string {
+    const match = this.cookieName.match(/^fintech_sess_(p[1-4])$/);
+    return match?.[1] ?? this.cookieName;
+  }
+
+  /**
+   * OAuth2-style password grant: verifies scrypt credentials and issues a scoped HS256 JWT.
+   */
+  public issueJwtLogin(
+    username: string,
+    password: string,
+    ttlSeconds?: number
+  ): { user: UiSessionUser; token: IssuedJwtToken } | null {
+    const normalized = validateUsername(username);
+    validatePassword(password);
+    const row = this.db
+      .prepare(
+        `SELECT username, password_hash, role, display_name FROM ui_users WHERE username = ?`
+      )
+      .get(normalized) as
+      | { username: string; password_hash: string; role: UiUserRole; display_name: string }
+      | undefined;
+
+    if (!row || !verifyPasswordScrypt(password, row.password_hash)) {
+      return null;
+    }
+
+    const user: UiSessionUser = {
+      username: row.username,
+      role: row.role,
+      displayName: row.display_name,
+    };
+    const token = issueAccessToken({
+      username: row.username,
+      role: row.role,
+      displayName: row.display_name,
+      serviceId: this.getServiceScope(),
+      ttlSeconds,
+    });
+    return { user, token };
+  }
+
   public getSessionFromHeaders(
     headers: http.IncomingHttpHeaders | Record<string, string | undefined>
   ): UiSessionUser | null {
+    const bearer = extractBearerToken(headers);
+    if (bearer) {
+      const claims = verifyAccessToken({
+        token: bearer,
+        expectedServiceId: this.getServiceScope(),
+      });
+      if (claims) {
+        return {
+          username: claims.sub,
+          role: claims.role,
+          displayName: claims.displayName,
+        };
+      }
+      return null;
+    }
+
     const rawCookie = headers.cookie ?? (headers as Record<string, string | undefined>)["Cookie"];
     const cookieStr = Array.isArray(rawCookie) ? rawCookie.join("; ") : rawCookie;
     const rawToken = parseCookieHeader(cookieStr, this.cookieName);

@@ -7,6 +7,8 @@ import {
   timingSafeTokenEqual,
   readRawAndJsonBody,
   UiAuthStore,
+  ServiceMetricsCollector,
+  wantsPrometheusFormat,
   validateVpa,
   validatePositivePaise,
   validatePinOrOtp,
@@ -216,6 +218,17 @@ export class SwitchAdminApp {
         body: { user: out.user },
       };
     }
+    if (method === "POST" && pathname === "/api/auth/token") {
+      const p = (body ?? {}) as { username?: string; password?: string };
+      const out = this.uiAuth.issueJwtLogin(String(p.username ?? ""), String(p.password ?? ""));
+      if (!out) {
+        return this.json(401, { error: "Invalid username or password" });
+      }
+      return this.json(200, {
+        ...out.token,
+        user: out.user,
+      });
+    }
     if (method === "POST" && pathname === "/api/auth/logout") {
       const clearCookie = this.uiAuth.logoutFromHeaders(headers);
       return {
@@ -293,6 +306,21 @@ export class SwitchAdminApp {
     }
 
     if (method === "GET" && pathname === "/metrics") {
+      if (wantsPrometheusFormat(query, headers["accept"] ?? headers["Accept"])) {
+        const snap = this.getMetricsSnapshot();
+        const prom = new ServiceMetricsCollector("project1-upi-switch");
+        for (const [route, stats] of Object.entries(snap.routes)) {
+          const [m = "GET", p = "/"] = route.split(" ");
+          for (let i = 0; i < Math.min(stats.total, 50); i++) {
+            prom.record(m, p, i < stats.error ? 500 : 200, stats.p95_latency_ms);
+          }
+        }
+        return {
+          statusCode: 200,
+          headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
+          body: prom.toPrometheusText(),
+        };
+      }
       return this.json(200, this.getMetricsSnapshot());
     }
 

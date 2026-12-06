@@ -5,6 +5,8 @@ import {
   readRawAndJsonBody,
   writeJsonResponse,
   writeHtmlResponse,
+  ServiceMetricsCollector,
+  wantsPrometheusFormat,
   validateCardPanLuhn,
   validatePositivePaise,
   validateVpa,
@@ -13,6 +15,7 @@ import {
 import type { AcquirerSimulator } from "./acquirer-simulator.ts";
 import { runPciGrepTest } from "./token-vault.ts";
 import { renderGatewayUiHtml } from "./gateway-ui.ts";
+import { renderHostedCheckoutHtml, renderDemoMerchantStoreHtml } from "./checkout-and-store-ui.ts";
 import type { GatewayHttpServerContext } from "./gateway-context.ts";
 
 export {
@@ -25,6 +28,7 @@ export {
  */
 export class GatewayHttpServer {
   public readonly ctx: GatewayHttpServerContext;
+  public readonly metrics = new ServiceMetricsCollector("project2-gateway");
 
   constructor(ctx: GatewayHttpServerContext) {
     this.ctx = ctx;
@@ -97,10 +101,14 @@ export class GatewayHttpServer {
 
   public createHttpServer(): http.Server {
     return http.createServer(async (req, res) => {
+      const startMs = performance.now();
       const method = (req.method ?? "GET").toUpperCase();
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const pathname = url.pathname;
       const origin = req.headers.origin;
+      res.once("finish", () => {
+        this.metrics.record(method, pathname, res.statusCode, performance.now() - startMs);
+      });
 
       if (method === "OPTIONS") {
         res.writeHead(204, buildCorsHeaders(origin));
@@ -111,6 +119,43 @@ export class GatewayHttpServer {
       try {
         if (method === "GET" && pathname === "/") {
           writeHtmlResponse(res, 200, renderGatewayUiHtml(), origin);
+          return;
+        }
+        if (method === "GET" && pathname === "/store") {
+          writeHtmlResponse(res, 200, renderDemoMerchantStoreHtml(), origin);
+          return;
+        }
+        const checkoutMatch = pathname.match(/^\/checkout\/([^/]+)$/);
+        if (method === "GET" && checkoutMatch) {
+          const orderId = decodeURIComponent(checkoutMatch[1] ?? "");
+          const order = this.ctx.gateway.getOrder(orderId);
+          if (!order) {
+            writeJsonResponse(res, 404, { error: `Order "${orderId}" not found` }, origin);
+            return;
+          }
+          const merchant = this.ctx.gateway.getMerchant(order.merchant_id);
+          writeHtmlResponse(
+            res,
+            200,
+            renderHostedCheckoutHtml({
+              orderId: order.id,
+              merchantName: merchant?.business_name ?? "Demo Merchant",
+              amountPaise: order.amount_paise,
+              currency: order.currency,
+              state: order.state,
+              expiresAt: order.expires_at,
+            }),
+            origin
+          );
+          return;
+        }
+        if (method === "GET" && pathname === "/metrics") {
+          if (wantsPrometheusFormat(url.searchParams, req.headers.accept)) {
+            res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+            res.end(this.metrics.toPrometheusText());
+          } else {
+            writeJsonResponse(res, 200, this.metrics.getSnapshot(), origin);
+          }
           return;
         }
         if (method === "GET" && pathname === "/health") {
@@ -147,6 +192,18 @@ export class GatewayHttpServer {
           writeJsonResponse(res, 200, { user: out.user }, origin, {
             "set-cookie": out.setCookieHeader,
           });
+          return;
+        }
+        if (method === "POST" && pathname === "/api/auth/token") {
+          const out = this.ctx.uiAuth.issueJwtLogin(
+            String(json.username ?? ""),
+            String(json.password ?? "")
+          );
+          if (!out) {
+            writeJsonResponse(res, 401, { error: "Invalid username or password" }, origin);
+            return;
+          }
+          writeJsonResponse(res, 200, { ...out.token, user: out.user }, origin);
           return;
         }
         if (method === "POST" && pathname === "/api/auth/logout") {
@@ -202,6 +259,24 @@ export class GatewayHttpServer {
             upiRawPin: json.upiRawPin ? String(json.upiRawPin) : undefined,
           });
           writeJsonResponse(res, 200, resPay, origin);
+          return;
+        }
+
+        const capMatch = pathname.match(/^\/api\/payments\/([^/]+)\/capture$/);
+        if (method === "POST" && capMatch) {
+          const paymentId = decodeURIComponent(capMatch[1] ?? "");
+          this.assertOwnership("payments", paymentId, auth.merchant.id);
+          const captured = await this.ctx.gateway.capturePayment({ paymentId });
+          writeJsonResponse(res, 200, { payment: captured }, origin);
+          return;
+        }
+
+        const voidMatch = pathname.match(/^\/api\/payments\/([^/]+)\/void$/);
+        if (method === "POST" && voidMatch) {
+          const paymentId = decodeURIComponent(voidMatch[1] ?? "");
+          this.assertOwnership("payments", paymentId, auth.merchant.id);
+          const voided = this.ctx.gateway.voidPayment(paymentId);
+          writeJsonResponse(res, 200, { payment: voided }, origin);
           return;
         }
 
