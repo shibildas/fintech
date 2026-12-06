@@ -28,12 +28,10 @@ export function createPersistentGatewayContext(options?: {
   if (options?.dataDir) {
     ensureDataDir(options.dataDir);
   }
-  const gwDbPath = options?.dataDir ? path.join(options.dataDir, "p2-gateway.sqlite") : ":memory:";
-  const vaultDbPath = options?.dataDir ? path.join(options.dataDir, "p2-vault.sqlite") : ":memory:";
+  const gwDbPath = options?.dataDir ? path.join(options.dataDir, "p2-gateway") : ":memory:";
+  const vaultDbPath = options?.dataDir ? path.join(options.dataDir, "p2-vault") : ":memory:";
   const p2BanksDir = options?.dataDir ? path.join(options.dataDir, "p2-banks") : undefined;
-  const p2SwitchPath = options?.dataDir
-    ? path.join(options.dataDir, "p2-switch.sqlite")
-    : ":memory:";
+  const p2SwitchPath = options?.dataDir ? path.join(options.dataDir, "p2-switch") : ":memory:";
 
   const p1 = createSeededTopology(p2BanksDir ? { dataDir: p2BanksDir } : undefined);
   const sw = new CentralSwitch({
@@ -56,11 +54,6 @@ export function createPersistentGatewayContext(options?: {
     upiPsp: p1.psps.PSP1,
     merchantUpiVpa: "shop@psp2",
   });
-
-  if (options?.dataDir) {
-    gateway.gatewayDb.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-    vault.vaultDb.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  }
 
   const acqAlpha = new AcquirerSimulator({
     acquirerId: "ACQ_ALPHA",

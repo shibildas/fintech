@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import net from "node:net";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "./pg-sync/database.ts";
 
 /**
  * Slice 5 — Pluggable Payment Event Stream (`SqliteOutboxEventStream` + `RedisStreamsAdapter`)
@@ -37,9 +37,9 @@ export interface PaymentEventStream {
  * SQLite-backed durable outbox event stream with consumer-group acknowledgment.
  */
 export class SqliteOutboxEventStream implements PaymentEventStream {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: PostgresDatabaseSync) {
     this.db = db;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS event_stream_log (
@@ -145,7 +145,7 @@ export class RedisStreamsAdapter implements PaymentEventStream {
   private readonly port: number;
   private readonly fallback: SqliteOutboxEventStream;
 
-  constructor(params: { redisUrl: string; fallbackDb: DatabaseSync }) {
+  constructor(params: { redisUrl: string; fallbackDb: PostgresDatabaseSync }) {
     const parsed = new URL(params.redisUrl);
     this.host = parsed.hostname || "127.0.0.1";
     this.port = Number(parsed.port || 6379);

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   AuditLogger,
   assertPositivePaise,
@@ -63,13 +63,13 @@ export interface ProrationLineItem {
 }
 
 export class SubscriptionService {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   private readonly mandates: MandateService;
   private readonly clock: Clock;
 
   constructor(params: { mandates: MandateService; clock?: Clock; dbPath?: string }) {
-    this.db = new DatabaseSync(params.dbPath ?? ":memory:");
+    this.db = openDatabase(params.dbPath ?? ":memory:");
     this.audit = new AuditLogger(this.db);
     this.mandates = params.mandates;
     this.clock = params.clock ?? { now: () => new Date(), nowMs: () => Date.now() };

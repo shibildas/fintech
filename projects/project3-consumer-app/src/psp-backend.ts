@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   AuditLogger,
   DeviceRequestReplayGuard,
@@ -65,14 +65,14 @@ export interface LinkedBankAccountRecord {
 }
 
 export class ConsumerPspBackend {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly replayGuard = new DeviceRequestReplayGuard();
   private readonly banks = new Map<string, BankCoreSimulator>();
   private readonly pendingOtps = new Map<string, string>(); // mobile -> otp
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.audit = new AuditLogger(this.db);
     this.initSchema();
   }
@@ -124,12 +124,15 @@ export class ConsumerPspBackend {
   }
 
   /**
-   * Backward-compatible migration for existing SQLite DBs created before crypto-agility columns.
+   * Backward-compatible migration for databases created before crypto-agility columns.
    */
   private ensureBoundDevicesPqcColumns(): void {
-    const cols = this.db.prepare(`PRAGMA table_info(bound_devices)`).all() as Array<{
-      name: string;
-    }>;
+    const cols = this.db
+      .prepare(
+        `SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'bound_devices'`
+      )
+      .all() as Array<{ name: string }>;
     const names = new Set(cols.map((c) => c.name));
     if (!names.has("key_algorithm")) {
       this.db.exec(

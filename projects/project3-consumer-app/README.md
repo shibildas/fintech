@@ -8,7 +8,7 @@ Production-grade TPAP/PSP consumer UPI stack featuring **Ed25519 asymmetric devi
 
 ```mermaid
 flowchart LR
-  App["Consumer Mobile App\n(Ed25519 Keystore + Local Pending SQLite)"] -->|"Signed Request + Nonce PIN"| PSP["ConsumerPspBackend\n& PayEngine"]
+  App["Consumer Mobile App\n(Ed25519 Keystore + Local Pending Store)"] -->|"Signed Request + Nonce PIN"| PSP["ConsumerPspBackend\n& PayEngine"]
   PSP -->|"Pre-Switch Limits"| Limits["PspLimitProfileEngine\n& CollectRequestEngine"]
   PSP -->|"<100ms p95 Scoring"| Risk["RealTimeRiskEngine\n& Shadow Mode AST Evaluator"]
   PSP -->|"0200 PAY / CHK"| Switch["Project 1 CentralSwitch"]
@@ -47,7 +47,9 @@ stateDiagram-v2
     UNDER_REVIEW --> ESCALATED : Escalated + Case File Exported
 ```
 
-## 4. Load Test Benchmark (Laptop — Node.js v24 + SQLite WAL)
+## 4. Load Test Benchmark (Earlier Embedded-SQLite Build)
+
+> Storage is now PostgreSQL. Current PostgreSQL figures (sequential, durable commits) are in [`docs/ARCHITECTURE_DECISIONS.md`](../../docs/ARCHITECTURE_DECISIONS.md#2-verified-performance--reliability-benchmarks); the table below is from the earlier embedded-SQLite build.
 
 | Metric                                           | Target Requirement                        | Achieved Result    |
 | :----------------------------------------------- | :---------------------------------------- | :----------------- |

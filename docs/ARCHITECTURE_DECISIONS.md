@@ -54,14 +54,16 @@ This document captures the **Three Hardest Engineering Decisions & What We Rejec
 
 ## 2. Verified Performance & Reliability Benchmarks
 
-| System | Benchmark | Target | Observed Result | Test File |
-| :--- | :--- | :---: | :---: | :--- |
-| **Project 1: Central Switch** | Sustained throughput & latency | `>100 TPS`, `p95 < 1s` | **`1,270 TPS`**, `p95 = 1.05ms` | `projects/project1-switch/test/day06-reconciliation-and-admin.test.ts` |
-| **Project 2: Payment Gateway** | Mixed Card + UPI throughput | `>100 TPS`, `p95 < 100ms` | **`>500 TPS`**, `p95 < 10ms` | `projects/project2-gateway/test/day14-milestone2-benchmark.test.ts` |
-| **Project 2: PCI Token Vault** | 100-Card-Payment Grep Test | `0` leaked raw PANs | **`0` leaks** across all DBs & logs | `projects/project2-gateway/test/project2-gateway.test.ts` |
-| **Project 3: Risk Engine** | Live + Shadow Mode scoring | `>= 50 TPS`, `p95 < 100ms` | **`>10,000 TPS`**, `p95 < 1ms` | `projects/project3-consumer-app/test/day21-milestone3-benchmark.test.ts` |
-| **Project 4: Cycle Executor** | 10,000 due cycles in 1 minute | `< 60s`, `0` duplicates | **`14.6ms`**, **`0` duplicates** | `projects/project4-mandates/test/day28-milestone4-10k-benchmark.test.ts` |
-| **Full 4-Project Stack** | Automated unit + E2E suite | `100%` passing | **`81 / 81` passing** (`~1.3s`) | `npm test` |
+All services now store data in **PostgreSQL**. PostgreSQL figures are medians of 3 solo runs against local PostgreSQL 16 with default durable commits (`synchronous_commit = on`) on a 2-vCPU Linux sandbox; each benchmark issues requests **sequentially**, so throughput is bounded by per-statement round trips (see ADR 5). The earlier embedded-SQLite figures are kept for comparison.
+
+| System | Benchmark | Target | PostgreSQL (current) | Embedded SQLite (previous) | Test File |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Project 1: Central Switch** | 120 sequential 6-hop payments | `p95 < 1s` | **`51 TPS`** | `1,270 TPS`, `p95 = 1.05ms` | `projects/project1-switch/test/day06-reconciliation-and-admin.test.ts` |
+| **Project 2: Payment Gateway** | 100 sequential Card + UPI orders | `p95 < 100ms` | **`39 TPS`**, `p95 ≈ 52ms` | `>500 TPS`, `p95 < 10ms` | `projects/project2-gateway/test/day14-milestone2-benchmark.test.ts` |
+| **Project 2: PCI Token Vault** | 100-Card-Payment Grep Test | `0` leaked raw PANs | **`0` leaks** across all schemas & logs | `0` leaks | `projects/project2-gateway/test/project2-gateway.test.ts` |
+| **Project 3: Risk Engine** | Live + Shadow Mode scoring | `>= 50 TPS`, `p95 < 100ms` | **`430 TPS`**, `p95 ≈ 4.1ms` | `>10,000 TPS`, `p95 < 1ms` | `projects/project3-consumer-app/test/day21-milestone3-benchmark.test.ts` |
+| **Project 4: Cycle Executor** | 10,000 due cycles, competing workers | `< 5s`, `0` duplicates | **`≈ 1.96s`**, **`0` duplicates** | `14.6ms` | `projects/project4-mandates/test/day28-milestone4-10k-benchmark.test.ts` |
+| **Full 4-Project Stack** | Automated unit + E2E suite | `100%` passing | **`113 / 113` passing** on PostgreSQL | `111 / 113` | `npm test` |
 
 ---
 
@@ -92,3 +94,28 @@ Global regulators and payment networks are planning multi-year transitions to NI
 3. **AI-Threat Defense Roadmap (Project 3 Risk Engine):**
    - Retain deterministic Safe JSON AST hard rules for regulatory limits, Two-Heaps running median for behavioral ticket-size anomalies, and `SHADOW` mode + `risk_feature_snapshots` for safe offline replay of ML fraud models before live promotion.
    - Next-phase extensions: Union-Find / graph mule-ring clustering (shared device/IP/beneficiary accounts) and hardware device attestation.
+
+
+---
+
+## 5. ADR — PostgreSQL for All Services (replacing embedded SQLite)
+
+### Context
+Every service was written against synchronous `node:sqlite`: transactions open with `BEGIN IMMEDIATE`, run a sequence of statements and commit without yielding. A previous step only copied SQLite files into PostgreSQL as snapshots every 10 seconds, which risked losing recent ledger writes and still ran the money paths on SQLite.
+
+### Decision
+- **All storage is PostgreSQL** (`DATABASE_URL`; optional `VAULT_DATABASE_URL` keeps the PCI card vault on a separate database). `node:sqlite` is no longer used anywhere.
+- **Same synchronous API, real PostgreSQL underneath** (`packages/core/src/pg-sync/`): a worker thread owns the `pg` connections; the calling thread waits on `Atomics.wait` for each result. This kept every service's transaction logic unchanged while moving storage, and it is the first step before an async rewrite.
+- **One schema per service database** (e.g. `db_p1_switch_<hash>`), so services stay isolated as separate files were.
+- **Writer serialisation per database** via `pg_try_advisory_xact_lock`, matching SQLite's single-writer `BEGIN IMMEDIATE` (5s lock timeout, then `database is locked`).
+- **Statement-level savepoints inside transactions**, so a failed statement does not abort the whole transaction (SQLite semantics).
+- **Append-only guarantees ported to PL/pgSQL triggers** (`postings`, `audit_logs`, `settlement_files`, `gateway_ledger_postings`).
+- **Fewer round trips on the hot path**: the switch's state transition is now one statement (row lock + compare-and-set from a legal predecessor state + history insert, via CTEs), and hop numbering moved into the `INSERT`.
+
+### Trade-offs
+- Throughput is now bounded by round trips because the calling thread blocks per statement; see the benchmark table. The next step is an async data layer for the switch and gateway so payments can run concurrently over a connection pool.
+- Supabase: use the **Session pooler** connection string (the Transaction pooler does not keep `search_path` or prepared statements between transactions).
+
+### Rejected
+- **Snapshotting SQLite files into PostgreSQL** — up to 10 seconds of ledger writes lost on a crash, and last-writer-wins when two instances run.
+- **Lowering durability (`synchronous_commit = off`) to recover TPS** — not acceptable for a ledger.

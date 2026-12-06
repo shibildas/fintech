@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   maskAccountNumber,
   formatStan,
@@ -46,12 +46,12 @@ export interface PspConfig {
 
 export class PspSimulator {
   public readonly config: PspConfig;
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private stanCounter = 0;
 
   constructor(config: PspConfig) {
     this.config = config;
-    this.db = new DatabaseSync(config.dbPath ?? ":memory:");
+    this.db = openDatabase(config.dbPath ?? ":memory:");
     this.initSchema();
   }
 

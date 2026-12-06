@@ -33,12 +33,10 @@ export function createPersistentMandatesContext(options?: {
   if (options?.dataDir) {
     ensureDataDir(options.dataDir);
   }
-  const dbPath = options?.dataDir ? path.join(options.dataDir, "p4-mandates.sqlite") : ":memory:";
+  const dbPath = options?.dataDir ? path.join(options.dataDir, "p4-mandates") : ":memory:";
   const p4GwDir = options?.dataDir ? path.join(options.dataDir, "p4-gateway") : undefined;
   const p4BanksDir = options?.dataDir ? path.join(options.dataDir, "p4-banks") : undefined;
-  const p4SwitchPath = options?.dataDir
-    ? path.join(options.dataDir, "p4-switch.sqlite")
-    : ":memory:";
+  const p4SwitchPath = options?.dataDir ? path.join(options.dataDir, "p4-switch") : ":memory:";
 
   const p1 = createSeededTopology(p4BanksDir ? { dataDir: p4BanksDir } : undefined);
   const sw = new CentralSwitch({
@@ -55,11 +53,6 @@ export function createPersistentMandatesContext(options?: {
 
   const gwCtx = createPersistentGatewayContext(p4GwDir ? { dataDir: p4GwDir } : undefined);
   const mandates = new MandateService(dbPath);
-
-  if (options?.dataDir) {
-    mandates.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-    sw.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  }
 
   mandates.db.exec(`
     CREATE TABLE IF NOT EXISTS fake_clock_state (

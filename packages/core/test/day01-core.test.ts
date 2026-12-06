@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../src/pg-sync/database.ts";
 
 import {
   assertPaiseInteger,
@@ -50,7 +50,7 @@ describe("Day 1 Core Build — 19 Common Rules & ISO 8583 Foundation", () => {
   });
 
   it("Rules 2, 3, 4 & Project 1 Reqs 5, 6, 8, 14: Double-entry ledger, holds, 5x duplicate RRN, 3-strike PIN freeze & 0420 reversal", () => {
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const ledger = new DoubleEntryLedger(db);
 
     // Create Anita's account with ₹5,000.00 (500000 paise) and PIN "1234"
@@ -198,7 +198,7 @@ describe("Day 1 Core Build — 19 Common Rules & ISO 8583 Foundation", () => {
   });
 
   it("Rule 5: IdempotencyStore returns first response on same payload and HTTP 409 on modified payload", () => {
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const store = new IdempotencyStore(db);
     let executions = 0;
 
@@ -265,7 +265,7 @@ describe("Day 1 Core Build — 19 Common Rules & ISO 8583 Foundation", () => {
       InvalidStateTransitionError
     );
 
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const audit = new AuditLogger(db);
     const entry = audit.record({
       actorId: "operator-1",

@@ -21,7 +21,7 @@ flowchart LR
 ```
 
 - **Strict Vault Isolation ([`CardTokenVault`](src/token-vault.ts))**:
-  - Uses its own isolated SQLite database (`vaultDb`) separate from `gatewayDb`.
+  - Uses its own isolated PostgreSQL schema (`vaultDb`), or a separate database via `VAULT_DATABASE_URL`, apart from `gatewayDb`.
   - Encrypts PANs at rest using **AES-256-GCM** (`iv`, `authTag`, `ciphertext`).
   - **CVV is NEVER stored** on disk even inside the vault.
   - Verified by `runPciGrepTest()` across 100 card transactions: zero raw PAN strings exist anywhere in `gatewayDb` tables, `vaultDb` columns, or structured JSON logs.
@@ -110,7 +110,9 @@ stateDiagram-v2
     PARTIALLY_REFUNDED --> REFUNDED : Remaining Refund
 ```
 
-## 5. Load Test Benchmark (Laptop — Node.js v24 + SQLite WAL)
+## 5. Load Test Benchmark (Earlier Embedded-SQLite Build)
+
+> Storage is now PostgreSQL. Current PostgreSQL figures (sequential, durable commits) are in [`docs/ARCHITECTURE_DECISIONS.md`](../../docs/ARCHITECTURE_DECISIONS.md#2-verified-performance--reliability-benchmarks); the table below is from the earlier embedded-SQLite build.
 
 | Metric                               | Target Requirement         | Achieved Result                           |
 | :----------------------------------- | :------------------------- | :---------------------------------------- |

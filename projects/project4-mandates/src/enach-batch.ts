@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   computeBatchLinesSha256,
   verifySignedBatchCsv,
@@ -102,11 +102,11 @@ export class EnachBankBatchSimulator {
 }
 
 export class EnachPresentmentEngine {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private readonly gateway?: PaymentGatewayEngine;
 
   constructor(params?: { gateway?: PaymentGatewayEngine; dbPath?: string }) {
-    this.db = new DatabaseSync(params?.dbPath ?? ":memory:");
+    this.db = openDatabase(params?.dbPath ?? ":memory:");
     this.gateway = params?.gateway;
     this.initSchema();
   }

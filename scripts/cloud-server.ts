@@ -1,12 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import {
-  createPortalRouterServer,
-  ensureDataDir,
-  initCoreStorageSchema,
-  isPostgresUrl,
-  SqlitePostgresSyncManager,
-} from "@fintech/core";
+import { createPortalRouterServer, ensureDataDir, resolveDatabaseUrl } from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -46,21 +40,13 @@ function listenLocal(server: http.Server, port: number): Promise<number> {
 async function main(): Promise<void> {
   ensureDataDir(DATA_DIR);
 
-  let dbSyncManager: SqlitePostgresSyncManager | null = null;
-  if (isPostgresUrl(process.env.DATABASE_URL)) {
-    dbSyncManager = new SqlitePostgresSyncManager({ dataDir: DATA_DIR });
-    const health = await dbSyncManager.primaryAdapter.ping();
-    await initCoreStorageSchema(dbSyncManager.primaryAdapter);
-    const hydrated = await dbSyncManager.hydrateAll();
-    console.log(
-      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms | hydrated ${hydrated.restoredFiles.length} SQLite DBs)`
-    );
-  }
+  const dbTarget = resolveDatabaseUrl().replace(/:\/\/([^:@/]+):[^@]+@/, "://$1:***@");
+  console.log(`[db:postgres] Storage: ${dbTarget}`);
 
   // 1. Boot Project 1 Switch
   const p1Topo = createSeededTopology({ dataDir: DATA_DIR });
   const sw = new CentralSwitch({
-    dbPath: path.join(DATA_DIR, "p1-switch.sqlite"),
+    dbPath: path.join(DATA_DIR, "p1-switch"),
     bankTimeoutMs: 500,
     maxCreditRetries: 2,
     activeCycleId: "CYC-2026-11-26",
@@ -70,9 +56,6 @@ async function main(): Promise<void> {
   sw.registerBank(p1Topo.banks.BANKC);
   sw.registerPsp(p1Topo.psps.PSP1);
   sw.registerPsp(p1Topo.psps.PSP2);
-  for (const db of [sw.db, p1Topo.banks.BANKA.db, p1Topo.banks.BANKB.db, p1Topo.banks.BANKC.db]) {
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  }
   const p1Token = process.env.P1_ADMIN_TOKEN ?? "p1_dev_admin_token_2026";
   const s1 = new SwitchAdminApp({ sw, topology: p1Topo, adminToken: p1Token }).createHttpServer();
 
@@ -108,14 +91,6 @@ async function main(): Promise<void> {
     publicServer.listen(PUBLIC_PORT, "0.0.0.0", resolve);
   });
 
-  if (dbSyncManager) {
-    const initialSync = await dbSyncManager.syncAllNow();
-    dbSyncManager.startPeriodicSync(10_000);
-    console.log(
-      `[db:sync]     Synced ${initialSync.syncedFiles.length} DatabaseSync file(s) to PostgreSQL`
-    );
-  }
-
   console.log(`\nFintech Stack Cloud Server listening on http://0.0.0.0:${PUBLIC_PORT}/`);
   console.log(
     `[p1:switch]   /p1/  UI Login: switch.ops / SwitchUser#2026 (user) | switch.admin / SwitchAdmin#2026 (admin) | X-Admin-Token: ${p1Token}`
@@ -132,11 +107,7 @@ async function main(): Promise<void> {
 
   const allServers = [publicServer, s1, s2, s3, s4];
   let isShuttingDown = false;
-  const flushAndCloseDb = async () => {
-    if (dbSyncManager) {
-      await dbSyncManager.stopAndClose().catch(() => undefined);
-    }
-  };
+  const flushAndCloseDb = async () => undefined;
   const shutdown = (signal: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;

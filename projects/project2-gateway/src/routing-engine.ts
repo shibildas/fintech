@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "@fintech/core";
 import { AuditLogger } from "../../../packages/core/src/index.ts";
 import type { AcquirerSimulator, PaymentMethod } from "./acquirer-simulator.ts";
 import type { CardNetwork } from "./token-vault.ts";
@@ -60,7 +60,7 @@ interface OutcomeSample {
 }
 
 export class AcquirerRoutingEngine {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
   private readonly audit: AuditLogger;
   private readonly acquirers = new Map<string, AcquirerSimulator>();
   private readonly rules: RoutingRuleConstraint[] = [];
@@ -69,7 +69,7 @@ export class AcquirerRoutingEngine {
 
   public demoteThresholdScore = 60;
 
-  constructor(db: DatabaseSync, audit: AuditLogger) {
+  constructor(db: PostgresDatabaseSync, audit: AuditLogger) {
     this.db = db;
     this.audit = audit;
     this.initSchema();

@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@fintech/core";
 import { DistributedLeaseManager, InjectableFakeClock } from "@fintech/core";
 import { RecurringCycleExecutor } from "../src/index.ts";
 
 describe("Day 28 — Milestone 4: 10,000-Cycle Same-Minute Load Benchmark (Zero Duplicate Debits)", () => {
   it("Claims and executes 10,000 due cycles in < 5 seconds across concurrent workers with 0 duplicate execution_keys", () => {
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     db.exec(`
       CREATE TABLE cycle_claims (
         execution_key TEXT PRIMARY KEY,
@@ -73,6 +73,7 @@ describe("Day 28 — Milestone 4: 10,000-Cycle Same-Minute Load Benchmark (Zero 
       db.prepare(`SELECT COUNT(*) AS cnt FROM cycle_claims`).get() as { cnt: number }
     ).cnt;
 
+    console.log(`[bench:p4] ${totalCycles} cycles in ${elapsedMs.toFixed(1)}ms on PostgreSQL`);
     assert.equal(claimedCount, totalCycles);
     assert.equal(duplicateRejectedCount, totalCycles);
     assert.equal(rowCount, totalCycles);

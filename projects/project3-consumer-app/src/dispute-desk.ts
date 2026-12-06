@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   AuditLogger,
   assertValidTransition,
@@ -63,12 +63,12 @@ export interface EscalatedCaseFile {
 }
 
 export class ConsumerDisputeDesk {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly slaHeap = new SlaDeadlineMinHeap();
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.audit = new AuditLogger(this.db);
     this.initSchema();
   }

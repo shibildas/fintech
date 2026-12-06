@@ -66,6 +66,7 @@ describe("Day 21 — Milestone 3: Project 3 50+ TPS (<100ms p95) Risk Benchmark 
     latenciesMs.sort((a, b) => a - b);
     const p95Ms = latenciesMs[Math.floor(latenciesMs.length * 0.95)];
 
+    console.log(`[bench:p3] ${tps.toFixed(1)} TPS, p95 ${p95Ms.toFixed(2)}ms on PostgreSQL`);
     assert.ok(tps >= 50, `Expected >= 50 TPS, got ${tps.toFixed(1)} TPS`);
     assert.ok(p95Ms < 100, `Expected p95 < 100ms, got ${p95Ms.toFixed(2)}ms`);
 

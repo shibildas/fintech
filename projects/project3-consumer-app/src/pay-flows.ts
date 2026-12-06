@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   assertPositivePaise,
   parseUpiQrUri,
@@ -518,10 +518,10 @@ export class ConsumerPayEngine {
  * implementing the Honest Pending UX pattern.
  */
 export class ConsumerAppLocalStore {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS local_pending_txns (
         client_txn_id TEXT PRIMARY KEY,

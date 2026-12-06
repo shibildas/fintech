@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../src/pg-sync/database.ts";
 import { UiAuthStore, hashPasswordScrypt, verifyPasswordScrypt } from "../src/index.ts";
 
 describe("UI Session Auth — Salted scrypt Password Hashing & HttpOnly Session Store", () => {
   it("Stores passwords strictly as salted scrypt hashes (never plaintext) and enforces session lifecycle", () => {
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const store = new UiAuthStore({
       db,
       cookieName: "fintech_sess_test",

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "./pg-sync/database.ts";
 import { assertPositivePaise, MoneyError } from "./money.ts";
 import type { IsoResponseCode } from "./iso8583.ts";
 
@@ -69,7 +69,7 @@ export function hashPin(pin: string, salt = "NPCI_SIM_SALT"): string {
   return crypto.createHmac("sha256", salt).update(pin.trim(), "utf8").digest("hex");
 }
 
-export function initLedgerSchema(db: DatabaseSync): void {
+export function initLedgerSchema(db: PostgresDatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS accounts (
       account_number TEXT PRIMARY KEY,
@@ -172,10 +172,10 @@ export function initLedgerSchema(db: DatabaseSync): void {
 }
 
 export class DoubleEntryLedger {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
   public readonly settlementAccountNumber: string;
 
-  constructor(db: DatabaseSync, settlementAccountNumber = "ACCT_NPCI_SETTLEMENT") {
+  constructor(db: PostgresDatabaseSync, settlementAccountNumber = "ACCT_NPCI_SETTLEMENT") {
     this.db = db;
     this.settlementAccountNumber = settlementAccountNumber;
     initLedgerSchema(this.db);

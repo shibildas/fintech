@@ -34,7 +34,7 @@ export function createSeededTopology(options?: { dataDir?: string }): SeededProj
     bankName: "Apex National Bank",
     branchPrefix: "BNKA0001",
     sharedSecret: "secret_bank_a_shared_with_switch",
-    dbPath: bankDb("p1-bankA.sqlite"),
+    dbPath: bankDb("p1-bankA"),
   });
 
   const BANKB = new BankCoreSimulator({
@@ -42,7 +42,7 @@ export function createSeededTopology(options?: { dataDir?: string }): SeededProj
     bankName: "Bharat State Bank",
     branchPrefix: "BNKB0001",
     sharedSecret: "secret_bank_b_shared_with_switch",
-    dbPath: bankDb("p1-bankB.sqlite"),
+    dbPath: bankDb("p1-bankB"),
   });
 
   const BANKC = new BankCoreSimulator({
@@ -50,7 +50,7 @@ export function createSeededTopology(options?: { dataDir?: string }): SeededProj
     bankName: "Commerce Citi Bank",
     branchPrefix: "BNKC0001",
     sharedSecret: "secret_bank_c_shared_with_switch",
-    dbPath: bankDb("p1-bankC.sqlite"),
+    dbPath: bankDb("p1-bankC"),
   });
 
   const PSP1 = new PspSimulator({

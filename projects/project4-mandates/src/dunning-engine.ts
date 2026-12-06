@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { buildDunningSchedule, DEFAULT_DUNNING_OFFSETS_DAYS, type Clock } from "@fintech/core";
 import type { PaymentGatewayEngine } from "@fintech/project2-gateway";
 import type { SubscriptionService } from "./subscription-service.ts";
@@ -46,7 +46,7 @@ export function classifyRecurringFailure(failureCode: string): FailureClass {
 }
 
 export class DunningEngine {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private readonly subs: SubscriptionService;
   private readonly gateway?: PaymentGatewayEngine;
   private readonly clock: Clock;
@@ -59,7 +59,7 @@ export class DunningEngine {
     retryOffsetsDays?: readonly number[];
     dbPath?: string;
   }) {
-    this.db = new DatabaseSync(params.dbPath ?? ":memory:");
+    this.db = openDatabase(params.dbPath ?? ":memory:");
     this.subs = params.subs;
     this.gateway = params.gateway;
     this.clock = params.clock ?? { now: () => new Date(), nowMs: () => Date.now() };

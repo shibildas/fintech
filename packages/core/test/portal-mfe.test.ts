@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../src/pg-sync/database.ts";
 import {
   UiAuthStore,
   createPortalRouterServer,
@@ -107,7 +107,7 @@ describe("Common MFE Portal UI & Security Hardening", () => {
     process.env.CLOUD_SINGLE_PORT = "true";
     process.env.RENDER = "true";
     try {
-      const db = new DatabaseSync(":memory:");
+      const db = openDatabase(":memory:");
       const store = new UiAuthStore({
         db,
         cookieName: "fintech_sess_p1",

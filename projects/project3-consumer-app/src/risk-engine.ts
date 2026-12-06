@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { RunningMedianTracker } from "@fintech/core";
 
 /**
@@ -60,7 +60,7 @@ export interface RiskDecisionRecord {
 }
 
 export class RealTimeRiskEngine {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private readonly medianByCustomer = new Map<string, RunningMedianTracker>();
   private readonly recentTxnsByCustomer = new Map<
     string,
@@ -75,7 +75,7 @@ export class RealTimeRiskEngine {
   public simulateTimeoutFallback = false;
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.initSchema();
   }
 

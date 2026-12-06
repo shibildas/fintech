@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { AuditLogger, DistributedLeaseManager, type Clock } from "@fintech/core";
 import type { CentralSwitch, PspSimulator } from "@fintech/project1-switch";
 import type { MandateService } from "./mandate-service.ts";
@@ -55,7 +55,7 @@ export class ExecutorSimulatedCrashError extends Error {
 }
 
 export class RecurringCycleExecutor {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly leaseManager = new DistributedLeaseManager();
   private readonly mandates: MandateService;
@@ -76,7 +76,7 @@ export class RecurringCycleExecutor {
     clock?: Clock;
     dbPath?: string;
   }) {
-    this.db = new DatabaseSync(params.dbPath ?? ":memory:");
+    this.db = openDatabase(params.dbPath ?? ":memory:");
     this.audit = new AuditLogger(this.db);
     this.mandates = params.mandates;
     this.subs = params.subs;

@@ -36,7 +36,9 @@ stateDiagram-v2
     ACTIVE --> CANCELLED : Customer Cancel
 ```
 
-## 3. Load Test Benchmark (Laptop — Node.js v24 + SQLite WAL)
+## 3. Load Test Benchmark (Earlier Embedded-SQLite Build)
+
+> Storage is now PostgreSQL. Current PostgreSQL figures (sequential, durable commits) are in [`docs/ARCHITECTURE_DECISIONS.md`](../../docs/ARCHITECTURE_DECISIONS.md#2-verified-performance--reliability-benchmarks); the table below is from the earlier embedded-SQLite build.
 
 | Metric                                     | Target Requirement             | Achieved Result                                    |
 | :----------------------------------------- | :----------------------------- | :------------------------------------------------- |

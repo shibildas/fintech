@@ -8,10 +8,14 @@ services:
       PORT: "7860"
       FINTECH_DATA_DIR: "/app/.data"
       REDIS_URL: "redis://redis:6379"
+      DATABASE_URL: "postgres://fintech:fintech_dev_password@postgres:5432/fintech"
     volumes:
       - fintech_data:/app/.data
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test:
         [
@@ -23,6 +27,22 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fintech
+      POSTGRES_PASSWORD: fintech_dev_password
+      POSTGRES_DB: fintech
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fintech -d fintech"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
@@ -51,3 +71,4 @@ services:
 
 volumes:
   fintech_data:
+  postgres_data:

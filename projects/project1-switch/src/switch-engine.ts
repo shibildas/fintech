@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   AuditLogger,
   IdempotencyStore,
@@ -104,7 +104,7 @@ export interface SwitchConfig {
 }
 
 export class CentralSwitch {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly idempotencyStore: IdempotencyStore;
   private readonly singleFlight = new SingleFlightIdempotencyCache<{
@@ -122,7 +122,7 @@ export class CentralSwitch {
   public activeCycleId: string;
 
   constructor(config?: SwitchConfig) {
-    this.db = new DatabaseSync(config?.dbPath ?? ":memory:");
+    this.db = openDatabase(config?.dbPath ?? ":memory:");
     this.audit = new AuditLogger(this.db);
     this.idempotencyStore = new IdempotencyStore(this.db);
     this.bankTimeoutMs = config?.bankTimeoutMs ?? 5_000;
@@ -189,6 +189,7 @@ export class CentralSwitch {
       CREATE INDEX IF NOT EXISTS idx_msg_logs_rrn ON message_logs(rrn, hop_number);
 
       CREATE TABLE IF NOT EXISTS transaction_state_history (
+        seq BIGSERIAL,
         id TEXT PRIMARY KEY,
         transaction_id TEXT NOT NULL,
         rrn TEXT NOT NULL,
@@ -1335,7 +1336,7 @@ export class CentralSwitch {
   public listStateHistoryByRrn(rrn: string): StateHistoryRecord[] {
     return this.db
       .prepare(
-        `SELECT * FROM transaction_state_history WHERE rrn = ? ORDER BY created_at ASC, rowid ASC`
+        `SELECT * FROM transaction_state_history WHERE rrn = ? ORDER BY created_at ASC, seq ASC`
       )
       .all(rrn) as unknown as StateHistoryRecord[];
   }
@@ -1349,29 +1350,62 @@ export class CentralSwitch {
     responseCode?: IsoResponseCode,
     settlementCycleId?: string
   ): void {
-    const current = this.getTransactionByRrn(rrn);
-    if (!current) {
+    // States from which `toState` is a legal move (Requirement 10 state machine).
+    const allowedFrom = (
+      Object.keys(SWITCH_TRANSACTION_TRANSITIONS) as SwitchTransactionState[]
+    ).filter((from) => SWITCH_TRANSACTION_TRANSITIONS[from]?.includes(toState));
+
+    // One round trip: lock the row, compare-and-set the state only from a legal
+    // predecessor, and append the history row in the same statement.
+    const row = this.db
+      .prepare(
+        `WITH cur AS (
+           SELECT state FROM switch_transactions WHERE rrn = $1 FOR UPDATE
+         ),
+         upd AS (
+           UPDATE switch_transactions t
+           SET state = $2,
+               response_code = COALESCE($3, t.response_code),
+               settlement_cycle_id = COALESCE($4, t.settlement_cycle_id),
+               updated_at = $5
+           FROM cur
+           WHERE t.rrn = $1 AND cur.state = ANY($6::text[])
+           RETURNING cur.state AS from_state
+         ),
+         hist AS (
+           INSERT INTO transaction_state_history (
+             id, transaction_id, rrn, from_state, to_state, reason, created_at
+           )
+           SELECT $7, $8, $1, from_state, $2, $9, $5 FROM upd
+           RETURNING from_state
+         )
+         SELECT (SELECT state FROM cur) AS current_state,
+                (SELECT from_state FROM hist) AS moved_from`
+      )
+      .get(
+        rrn,
+        toState,
+        responseCode ?? null,
+        settlementCycleId ?? null,
+        nowIso,
+        allowedFrom,
+        `STH-${crypto.randomUUID()}`,
+        transactionId,
+        reason
+      ) as { current_state: SwitchTransactionState | null; moved_from: string | null };
+
+    if (!row.current_state) {
       throw new Error(`Transaction RRN "${rrn}" not found`);
     }
-    assertValidTransition(
-      "SwitchTransaction",
-      SWITCH_TRANSACTION_TRANSITIONS,
-      current.state,
-      toState
-    );
-
-    this.db
-      .prepare(
-        `UPDATE switch_transactions
-         SET state = ?,
-             response_code = COALESCE(?, response_code),
-             settlement_cycle_id = COALESCE(?, settlement_cycle_id),
-             updated_at = ?
-         WHERE rrn = ?`
-      )
-      .run(toState, responseCode ?? null, settlementCycleId ?? null, nowIso, rrn);
-
-    this.recordStateChange(transactionId, rrn, current.state, toState, reason, nowIso);
+    if (row.moved_from === null) {
+      // Not a legal transition: raise the same typed error as before.
+      assertValidTransition(
+        "SwitchTransaction",
+        SWITCH_TRANSACTION_TRANSITIONS,
+        row.current_state,
+        toState
+      );
+    }
   }
 
   private recordStateChange(
@@ -1400,16 +1434,11 @@ export class CentralSwitch {
     envelope: Iso8583MessageEnvelope;
     nowIso: string;
   }): MessageLogRecord {
-    const countRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM message_logs WHERE rrn = ?`)
-      .get(params.rrn) as { cnt: number };
-    const hopNumber = countRow.cnt + 1;
-
     const record: MessageLogRecord = {
       id: `MSG-${crypto.randomUUID()}`,
       transaction_id: params.transactionId,
       rrn: params.rrn,
-      hop_number: hopNumber,
+      hop_number: 0, // assigned by the INSERT below
       direction: params.direction,
       from_participant: params.fromParticipant,
       to_participant: params.toParticipant,
@@ -1421,19 +1450,23 @@ export class CentralSwitch {
       received_at: params.nowIso,
     };
 
-    this.db
+    // Hop number is computed inside the INSERT, saving a separate COUNT(*) round trip.
+    const inserted = this.db
       .prepare(
         `INSERT INTO message_logs (
           id, transaction_id, rrn, hop_number, direction,
           from_participant, to_participant, mti, processing_code,
           body_json, response_code, sent_at, received_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (
+          $1, $2, $3, (SELECT COUNT(*) + 1 FROM message_logs WHERE rrn = $3), $4,
+          $5, $6, $7, $8, $9, $10, $11, $12
+        )
+        RETURNING hop_number`
       )
-      .run(
+      .get(
         record.id,
         record.transaction_id,
         record.rrn,
-        record.hop_number,
         record.direction,
         record.from_participant,
         record.to_participant,
@@ -1443,7 +1476,8 @@ export class CentralSwitch {
         record.response_code,
         record.sent_at,
         record.received_at
-      );
+      ) as { hop_number: number };
+    record.hop_number = inserted.hop_number;
 
     return record;
   }

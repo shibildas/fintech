@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../src/pg-sync/database.ts";
 import { SqliteOutboxEventStream, encodeResp2Command } from "../src/index.ts";
 
 describe("Slice 5 — Pluggable Payment Event Stream & Redis RESP2 Encoder", () => {
   it("publishes durable events, supports independent consumer groups, and acknowledges idempotently", async () => {
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const stream = new SqliteOutboxEventStream(db);
 
     const ev1 = await stream.publish("payments.events", "payment.captured", {
