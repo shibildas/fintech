@@ -1,12 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import {
-  createPortalRouterServer,
-  ensureDataDir,
-  initCoreStorageSchema,
-  isPostgresUrl,
-  SqlitePostgresSyncManager,
-} from "@fintech/core";
+import { createPortalRouterServer, ensureDataDir, resolveDatabaseUrl } from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -43,7 +37,7 @@ function parseTargets(argv: string[]): Set<ServiceTarget> {
 function startSwitchServer(port: number): Promise<http.Server> {
   const topology = createSeededTopology({ dataDir: DATA_DIR });
   const sw = new CentralSwitch({
-    dbPath: path.join(DATA_DIR, "p1-switch.sqlite"),
+    dbPath: path.join(DATA_DIR, "p1-switch"),
     bankTimeoutMs: 500,
     maxCreditRetries: 2,
     activeCycleId: "CYC-2026-11-26",
@@ -53,11 +47,6 @@ function startSwitchServer(port: number): Promise<http.Server> {
   sw.registerBank(topology.banks.BANKC);
   sw.registerPsp(topology.psps.PSP1);
   sw.registerPsp(topology.psps.PSP2);
-
-  sw.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  topology.banks.BANKA.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  topology.banks.BANKB.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-  topology.banks.BANKC.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
 
   const adminToken = process.env.P1_ADMIN_TOKEN ?? "p1_dev_admin_token_2026";
   const app = new SwitchAdminApp({ sw, topology, adminToken });
@@ -131,16 +120,8 @@ async function main(): Promise<void> {
   }
 
   ensureDataDir(DATA_DIR);
-  let dbSyncManager: SqlitePostgresSyncManager | null = null;
-  if (isPostgresUrl(process.env.DATABASE_URL)) {
-    dbSyncManager = new SqlitePostgresSyncManager({ dataDir: DATA_DIR });
-    const health = await dbSyncManager.primaryAdapter.ping();
-    await initCoreStorageSchema(dbSyncManager.primaryAdapter);
-    const hydrated = await dbSyncManager.hydrateAll();
-    console.log(
-      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms | hydrated ${hydrated.restoredFiles.length} SQLite DBs)`
-    );
-  }
+  const dbTarget = resolveDatabaseUrl().replace(/:\/\/([^:@/]+):[^@]+@/, "://$1:***@");
+  console.log(`[db:postgres] Storage: ${dbTarget}`);
 
   const targets = parseTargets(process.argv.slice(2));
   const portalPort = Number(process.env.PORTAL_PORT ?? 3000);
@@ -174,26 +155,12 @@ async function main(): Promise<void> {
     servers.push(portalServer);
   }
 
-  if (dbSyncManager) {
-    const initialSync = await dbSyncManager.syncAllNow();
-    dbSyncManager.startPeriodicSync(10_000);
-    console.log(
-      `[db:sync]     Synced ${initialSync.syncedFiles.length} DatabaseSync file(s) to PostgreSQL (periodic sync every 10s)`
-    );
-  }
-
   console.log(
-    dbSyncManager
-      ? `\nFintech stack orchestrator ready (PostgreSQL sync active: ${dbSyncManager.primaryAdapter.redactedTarget}). Press Ctrl+C to stop.`
-      : `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
+    `\nFintech stack orchestrator ready (PostgreSQL: ${dbTarget}). Press Ctrl+C to stop.`
   );
 
   let isShuttingDown = false;
-  const closeExternalDb = async () => {
-    if (dbSyncManager) {
-      await dbSyncManager.stopAndClose().catch(() => undefined);
-    }
-  };
+  const closeExternalDb = async () => undefined;
 
   const shutdown = (signal: string) => {
     if (isShuttingDown) return;

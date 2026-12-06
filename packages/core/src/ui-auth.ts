@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type http from "node:http";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "./pg-sync/database.ts";
 import { validateUsername, validatePassword } from "./validators.ts";
 import {
   extractBearerToken,
@@ -68,12 +68,12 @@ export function parseCookieHeader(cookieHeader: string | undefined, name: string
 }
 
 export class UiAuthStore {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly cookieName: string;
   private readonly sessionTtlMs: number;
 
   constructor(params: {
-    db: DatabaseSync;
+    db: PostgresDatabaseSync;
     cookieName: string;
     seedUsers: SeedUiUser[];
     sessionTtlMs?: number;

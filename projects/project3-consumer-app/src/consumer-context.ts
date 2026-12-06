@@ -35,7 +35,7 @@ export function createPersistentConsumerContext(options?: {
 
   const p1 = createSeededTopology(p3BanksDir ? { dataDir: p3BanksDir } : undefined);
   const sw = new CentralSwitch({
-    dbPath: dbPath("p3-switch.sqlite"),
+    dbPath: dbPath("p3-switch"),
     bankTimeoutMs: 500,
     maxCreditRetries: 2,
     activeCycleId: "CYC-2026-11-26",
@@ -46,7 +46,7 @@ export function createPersistentConsumerContext(options?: {
   sw.registerPsp(p1.psps.PSP1);
   sw.registerPsp(p1.psps.PSP2);
 
-  const psp = new ConsumerPspBackend(dbPath("p3-consumer.sqlite"));
+  const psp = new ConsumerPspBackend(dbPath("p3-consumer"));
   psp.registerBank(p1.banks.BANKA);
   psp.registerBank(p1.banks.BANKB);
   psp.registerBank(p1.banks.BANKC);
@@ -66,8 +66,8 @@ export function createPersistentConsumerContext(options?: {
     limits,
   });
 
-  const risk = new RealTimeRiskEngine(dbPath("p3-risk.sqlite"));
-  const shadow = new VersionedShadowRiskEngine(dbPath("p3-risk.sqlite"));
+  const risk = new RealTimeRiskEngine(dbPath("p3-risk"));
+  const shadow = new VersionedShadowRiskEngine(dbPath("p3-risk"));
   if (!shadow.hasRulesets()) {
     shadow.registerRuleset({
       version: "v1.0",
@@ -107,13 +107,7 @@ export function createPersistentConsumerContext(options?: {
     });
   }
 
-  const disputes = new ConsumerDisputeDesk(dbPath("p3-disputes.sqlite"));
-
-  if (options?.dataDir) {
-    for (const db of [sw.db, psp.db, risk.db, disputes.db]) {
-      db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-    }
-  }
+  const disputes = new ConsumerDisputeDesk(dbPath("p3-disputes"));
 
   const uiAuth = new UiAuthStore({
     db: psp.db,

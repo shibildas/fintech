@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "@fintech/core";
 import { signServiceMessage, verifyServiceMessage } from "../../../packages/core/src/index.ts";
 
 /**
@@ -69,10 +69,10 @@ export type SimulatedWebhookHttpHandler = (req: {
 }) => Promise<{ statusCode: number; bodyText: string }>;
 
 export class WebhookDeliveryWorker {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
   private readonly customHandlers = new Map<string, SimulatedWebhookHttpHandler>();
 
-  constructor(db: DatabaseSync) {
+  constructor(db: PostgresDatabaseSync) {
     this.db = db;
     this.initSchema();
   }

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { evaluateRiskRuleAst, validateRiskRuleAst, type RiskRuleAstNode } from "@fintech/core";
 import type { RiskDecisionAction } from "./risk-engine.ts";
 
@@ -57,11 +57,11 @@ export interface ShadowDiffReport {
 }
 
 export class VersionedShadowRiskEngine {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private readonly rulesets = new Map<string, RiskRulesetVersion>();
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.initSchema();
   }
 
@@ -239,8 +239,10 @@ export class VersionedShadowRiskEngine {
     // Persist feature snapshot for future historical replay (`/risk/replay`)
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO risk_feature_snapshots (payment_id, features_json, created_at)
-         VALUES (?, ?, ?)`
+        `INSERT INTO risk_feature_snapshots (payment_id, features_json, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (payment_id) DO UPDATE
+           SET features_json = excluded.features_json, created_at = excluded.created_at`
       )
       .run(params.paymentId, JSON.stringify(params.features), nowIso);
 

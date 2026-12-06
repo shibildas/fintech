@@ -16,7 +16,7 @@ Rather than building thin CRUD wrappers around third-party APIs, every component
 
 ## Engineering Stack
 
-- **Runtime**: Node.js 24 (native TypeScript execution, `node:sqlite`, `node:crypto`, `node:test`)
+- **Runtime**: Node.js 24 (native TypeScript execution, `node:crypto`, `node:test`) + PostgreSQL (`pg`)
 - **Architecture**: npm workspaces monorepo (`@fintech/core`, `@fintech/project1-switch`, `@fintech/project2-gateway`, `@fintech/project3-consumer-app`)
 - **CI**: GitHub Actions (`.github/workflows/test.yml`) running full automated verification on `main`
 

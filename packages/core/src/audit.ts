@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "./pg-sync/database.ts";
 
 /**
  * Rule 8: Keep an immutable audit log: who or what changed which record, from what to what,
@@ -19,7 +19,7 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
-export function initAuditSchema(db: DatabaseSync): void {
+export function initAuditSchema(db: PostgresDatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS audit_logs (
       id TEXT PRIMARY KEY,
@@ -55,9 +55,9 @@ export function initAuditSchema(db: DatabaseSync): void {
 }
 
 export class AuditLogger {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: PostgresDatabaseSync) {
     this.db = db;
     initAuditSchema(this.db);
   }

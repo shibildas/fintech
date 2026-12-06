@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   assertPaiseInteger,
   formatInrFromPaise,
@@ -44,11 +44,11 @@ const ALLOWED_INVOICE_TRANSITIONS: Record<InvoiceState, InvoiceState[]> = {
 };
 
 export class InvoiceAndMrrService {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   private readonly webhooks?: WebhookDeliveryWorker;
 
   constructor(params?: { webhooks?: WebhookDeliveryWorker; dbPath?: string }) {
-    this.db = new DatabaseSync(params?.dbPath ?? ":memory:");
+    this.db = openDatabase(params?.dbPath ?? ":memory:");
     this.webhooks = params?.webhooks;
     this.initSchema();
   }

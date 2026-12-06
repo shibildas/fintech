@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   DoubleEntryLedger,
   AuditLogger,
@@ -58,7 +58,7 @@ export class BankTimeoutSimulatedError extends Error {
 
 export class BankCoreSimulator {
   public readonly config: BankCoreConfig;
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly ledger: DoubleEntryLedger;
   public readonly audit: AuditLogger;
   private chaos: BankChaosConfig = {
@@ -82,7 +82,7 @@ export class BankCoreSimulator {
 
   constructor(config: BankCoreConfig) {
     this.config = config;
-    this.db = new DatabaseSync(config.dbPath ?? ":memory:");
+    this.db = openDatabase(config.dbPath ?? ":memory:");
     this.ledger = new DoubleEntryLedger(this.db, `ACCT_${config.bankId}_NPCI_NOSTRO`);
     this.audit = new AuditLogger(this.db);
   }

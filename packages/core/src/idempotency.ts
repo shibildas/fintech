@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "./pg-sync/database.ts";
 
 /**
  * Rule 5: Every write endpoint that creates money movement accepts an idempotency key.
@@ -54,7 +54,7 @@ export function canonicalJsonHash(payload: unknown): string {
   return crypto.createHash("sha256").update(canonicalString, "utf8").digest("hex");
 }
 
-export function initIdempotencySchema(db: DatabaseSync): void {
+export function initIdempotencySchema(db: PostgresDatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS idempotency_records (
       scope TEXT NOT NULL,
@@ -69,9 +69,9 @@ export function initIdempotencySchema(db: DatabaseSync): void {
 }
 
 export class IdempotencyStore {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: PostgresDatabaseSync) {
     this.db = db;
     initIdempotencySchema(this.db);
   }

@@ -13,7 +13,7 @@ describe("Slice 01 — Project 1 Switch Interactive HTTP UI, Strict Token Auth, 
     const bootApp = () => {
       const topology = createSeededTopology({ dataDir: tmpDir });
       const sw = new CentralSwitch({
-        dbPath: path.join(tmpDir, "p1-switch.sqlite"),
+        dbPath: path.join(tmpDir, "p1-switch"),
         bankTimeoutMs: 500,
         maxCreditRetries: 2,
         activeCycleId: "CYC-2026-11-26",

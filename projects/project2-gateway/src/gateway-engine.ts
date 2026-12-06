@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import {
   AuditLogger,
   IdempotencyStore,
@@ -162,7 +162,7 @@ export interface MerchantSettlementRecord {
 }
 
 export class PaymentGatewayEngine {
-  public readonly gatewayDb: DatabaseSync;
+  public readonly gatewayDb: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly idempotencyStore: IdempotencyStore;
   public readonly vault: TokenVaultService;
@@ -199,7 +199,7 @@ export class PaymentGatewayEngine {
     upiPsp?: PspSimulator;
     merchantUpiVpa?: string;
   }) {
-    this.gatewayDb = new DatabaseSync(params?.gatewayDbPath ?? ":memory:");
+    this.gatewayDb = openDatabase(params?.gatewayDbPath ?? ":memory:");
     this.audit = new AuditLogger(this.gatewayDb);
     this.idempotencyStore = new IdempotencyStore(this.gatewayDb);
     this.adapterCredential = params?.adapterCredential ?? "INTERNAL_ACQUIRER_ADAPTER_SECRET_KEY";

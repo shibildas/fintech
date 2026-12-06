@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { RoutingPrefixTrie } from "../../../packages/core/src/index.ts";
 
 /**
@@ -36,7 +36,7 @@ export interface VaultConfig {
 }
 
 export class TokenVaultService {
-  public readonly vaultDb: DatabaseSync;
+  public readonly vaultDb: PostgresDatabaseSync;
   private readonly encryptionKey: Buffer;
   private readonly adapterCredential: string;
   private readonly binTrie = new RoutingPrefixTrie<{
@@ -45,7 +45,8 @@ export class TokenVaultService {
   }>();
 
   constructor(config?: VaultConfig) {
-    this.vaultDb = new DatabaseSync(config?.dbPath ?? ":memory:");
+    // PCI isolation: the vault can live on its own PostgreSQL (VAULT_DATABASE_URL).
+    this.vaultDb = openDatabase(config?.dbPath ?? ":memory:", { role: "vault" });
     const hexKey =
       config?.encryptionKeyHex ??
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -291,13 +292,13 @@ export class TokenVaultService {
 
 /**
  * Requirement 18 & Acceptance Test 6 ("The Grep Test"):
- * Scans every table and row in the Gateway SQLite database AND all structured logs
+ * Scans every table and row in the Gateway PostgreSQL schema AND all structured logs
  * to verify that NONE of the full card numbers (`rawPans`) appear anywhere outside the vault,
  * and even inside the vault DB, no raw unencrypted PAN appears in plaintext!
  */
 export function runPciGrepTest(params: {
-  gatewayDb: DatabaseSync;
-  vaultDb: DatabaseSync;
+  gatewayDb: PostgresDatabaseSync;
+  vaultDb: PostgresDatabaseSync;
   structuredLogs: unknown[];
   rawPansUsed: string[];
 }): { passed: boolean; leaksFound: string[] } {
@@ -306,7 +307,10 @@ export function runPciGrepTest(params: {
 
   // 1. Grep all non-vault tables in gatewayDb
   const gatewayTables = params.gatewayDb
-    .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
+    .prepare(
+      `SELECT table_name AS name FROM information_schema.tables
+       WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`
+    )
     .all() as Array<{ name: string }>;
 
   for (const { name } of gatewayTables) {

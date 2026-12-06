@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../src/pg-sync/database.ts";
 import {
   ServiceMetricsCollector,
   wantsPrometheusFormat,
@@ -86,7 +86,7 @@ describe("Slice 1 — Prometheus Observability & Native HS256 JWT Bearer Auth", 
     assert.equal(verifyAccessToken({ token: tampered, expectedServiceId: "p2", nowMs }), null);
 
     // End-to-end UiAuthStore Bearer auth integration
-    const db = new DatabaseSync(":memory:");
+    const db = openDatabase(":memory:");
     const store = new UiAuthStore({
       db,
       cookieName: "fintech_sess_p2",

@@ -1,8 +1,8 @@
 # Payments & Fintech Infrastructure Stack
 
-A production-grade, zero-external-runtime-dependency TypeScript monorepo implementing all four core rails of modern Indian payments infrastructure — **UPI Central Switch**, **Merchant Payment Gateway & PCI Token Vault**, **Consumer UPI App + Real-Time Risk Engine**, and **RBI Mandates (AutoPay & e-NACH) & Subscriptions** — built on **Node.js 24** (`node:sqlite`, `node:crypto`, `node:test`, native TypeScript execution).
+A production-grade TypeScript monorepo implementing all four core rails of modern Indian payments infrastructure — **UPI Central Switch**, **Merchant Payment Gateway & PCI Token Vault**, **Consumer UPI App + Real-Time Risk Engine**, and **RBI Mandates (AutoPay & e-NACH) & Subscriptions** — built on **Node.js 24** and **PostgreSQL** (`pg`, `node:crypto`, `node:test`, native TypeScript execution).
 
-> **Test & Quality Gates:** `85 / 85` tests passing across `28` suites (`npm test`), plus strict TypeScript (`npm run typecheck`) and ESLint (`npm run lint`) enforced in CI via [`.github/workflows/test.yml`](.github/workflows/test.yml).
+> **Test & Quality Gates:** `113 / 113` tests passing across `36` suites on PostgreSQL (`npm test`), plus strict TypeScript (`npm run typecheck`) and ESLint (`npm run lint`) enforced in CI via [`.github/workflows/test.yml`](.github/workflows/test.yml).
 > **Architecture & Interview Defense:** See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the _Three Hardest Decisions & What We Rejected_ across all 4 projects and verified load benchmarks.
 
 ---
@@ -34,7 +34,7 @@ fintech/
 
 ### 1. Shared Core (`@fintech/core`)
 
-- **Money, Ledgers & Protocol**: Strict integer `paise` arithmetic, append-only double-entry ledger (`BEFORE UPDATE`/`BEFORE DELETE` SQLite triggers), HMAC-SHA256 signing (`<5m` replay + overlap key rotation), ISO 8583 validation, idempotency store (`409` on mismatch), explicit state machines, and immutable audit logs.
+- **Money, Ledgers & Protocol**: Strict integer `paise` arithmetic, append-only double-entry ledger (`BEFORE UPDATE`/`BEFORE DELETE` PL/pgSQL triggers), HMAC-SHA256 signing (`<5m` replay + overlap key rotation), ISO 8583 validation, idempotency store (`409` on mismatch), explicit state machines, and immutable audit logs.
 - **19 Fintech DSA Modules**: TTL-LRU + Single-Flight Cache, Routing Prefix Trie (BIN/IFSC), Payment Corridor Graph (BFS/Dijkstra), Multilateral Netting, 3-Pointer Streaming Reconciliation Join, $O(1)$ Token-Bucket Rate Limiter, CAS/Mutex/RWLock Concurrency, Merkle Audit Tree, DP Subset-Sum Payout Matcher, Ed25519 Monotonic Replay Guard, NPCI QR Parser, Sliding-Window Distinct Counter (Collect Fan-Out), Two-Heaps Running Median, Safe JSON AST Rule Evaluator, SLA Min-Heap, Sweep-Line Interval Capacity Checker, Anchor-Day Calendar + Rational Proration, Distributed Lease Manager (Fencing Tokens), Batch SHA-256 Set-Difference, Dunning Backoff Planner, and $O(1)$ Revenue Prefix-Sum Index.
 
 ### 2. Project 1 — UPI-Style Central Switch ([`projects/project1-switch/README.md`](projects/project1-switch/README.md))
@@ -60,11 +60,21 @@ fintech/
 ### Prerequisites
 
 - **Node.js `24+`**
+- **PostgreSQL `15+`** — local, Docker (`docker compose up postgres`), or Supabase/Neon/RDS
+
+```bash
+# Every service stores data in PostgreSQL. Defaults to postgres://postgres@127.0.0.1:5432/fintech
+export DATABASE_URL="postgres://user:password@host:5432/fintech"
+# Optional: keep the PCI card vault on a separate database
+export VAULT_DATABASE_URL="postgres://user:password@vault-host:5432/fintech_vault"
+```
+
+Each service gets its own schema (for example `db_p1_switch_<hash>`), created on first start. On Supabase, use the **Session pooler** connection string.
 
 ### Run All 4 Services
 
 ```bash
-# Start all 4 interactive Web UIs & live HTTP APIs (dev credentials printed to stdout; SQLite persisted in .data/)
+# Start all 4 interactive Web UIs & live HTTP APIs (dev credentials printed to stdout; data stored in PostgreSQL)
 npm start
 
 # Start individual services
@@ -73,11 +83,11 @@ npm run start:p2   # Payment Gateway & Vault (http://127.0.0.1:3002)
 npm run start:p3   # Consumer App & Risk    (http://127.0.0.1:3003)
 npm run start:p4   # Mandates & Fake Clock  (http://127.0.0.1:3004)
 
-# Reset local .data/ SQLite databases for a fresh demo
+# Reset local .data/ files for a fresh demo
 npm run reset:data
 ```
 
-### UI Login Accounts (Salted `scrypt` Hashed in SQLite)
+### UI Login Accounts (Salted `scrypt` Hashed in PostgreSQL)
 
 | Dashboard                                  | User Account (`role: user`)      | Admin Account (`role: admin`)       |
 | :----------------------------------------- | :------------------------------- | :---------------------------------- |
@@ -93,7 +103,7 @@ npm ci
 npm run typecheck  # Strict TypeScript check (tsc --noEmit)
 npm run lint       # ESLint check
 npm run format     # Prettier auto-format
-npm test           # All 85 tests across Core + P1 + P2 + P3 + P4
+npm test           # All 113 tests across Core + P1 + P2 + P3 + P4 (needs DATABASE_URL)
 npm run test:core
 npm run test:p1
 npm run test:p2

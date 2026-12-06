@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { AuditLogger, assertPositivePaise, MandateAggregateCapChecker } from "@fintech/core";
 
 /**
@@ -46,13 +46,13 @@ export type MandateStateChangeHook = (event: {
 }) => void;
 
 export class MandateService {
-  public readonly db: DatabaseSync;
+  public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   public readonly aggregateCapChecker = new MandateAggregateCapChecker();
   private readonly stateChangeHooks: MandateStateChangeHook[] = [];
 
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openDatabase(dbPath);
     this.audit = new AuditLogger(this.db);
     this.initSchema();
   }

@@ -9,5 +9,11 @@ services:
         value: "true"
       - key: FINTECH_DATA_DIR
         value: /app/.data
+      # PostgreSQL for all services (Supabase: use the Session pooler connection string).
+      - key: DATABASE_URL
+        sync: false
+      # Optional: separate PostgreSQL for the PCI card vault.
+      - key: VAULT_DATABASE_URL
+        sync: false
       - key: ENABLE_GEMINI_COPILOT
         value: "false"

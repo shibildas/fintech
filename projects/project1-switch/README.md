@@ -5,7 +5,7 @@
 This system implements the central payment switch sitting between Payment Service Providers (`PSP1`, `PSP2`) and Bank Cores (`BANKA`, `BANKB`, `BANKC`). It demonstrates:
 
 - **ISO 8583-modelled message routing** (`MTI 0200/0210` financial pay, `0420/0430` reversal, `0100/0110` balance & status check `CHK`) with `STAN`, 12-digit Switch-minted `RRN`, and service-to-service HMAC-SHA256 signing (`<5m` replay window).
-- **Exactly-once debit** under concurrent duplicate bursts (`SingleFlightIdempotencyCache` + SQLite `rrn_operations` & `BEGIN IMMEDIATE` atomic double-entry ledger transactions in integer `paise`).
+- **Exactly-once debit** under concurrent duplicate bursts (`SingleFlightIdempotencyCache` + PostgreSQL `rrn_operations` & `BEGIN IMMEDIATE` (advisory-lock serialised) atomic double-entry ledger transactions in integer `paise`).
 - **Honest distributed failure handling**: Remitter timeout $\rightarrow$ `DEBIT_UNKNOWN` $\rightarrow$ `CHK` status probe; Beneficiary failure $\rightarrow$ `CREDIT_PENDING` retry schedule $\rightarrow$ `MTI 0420` auto-reversal; late `0210 ("00")` after reversal $\rightarrow$ **Deemed-Approved** conflict detection; mid-flight crash recovery on startup.
 - **T+1 Multilateral Net Settlement**: Generates immutable, versioned per-bank summary CSVs, RRN detail CSVs, and a cycle manifest whose net positions sum to `0` across all banks and whose `TRL` trailer lines carry row counts and SHA-256 body hashes.
 - **Three-Way Reconciliation & Exception Resolution**: Matches Switch Log vs. Remitter EOD Report vs. Beneficiary EOD Report across all 6 classification classes (`MATCHED`, `MISSING_AT_REMITTER`, `MISSING_AT_BENEFICIARY`, `MISSING_AT_SWITCH`, `AMOUNT_MISMATCH`, `STATUS_MISMATCH`) and posts double-entry compensating entries carrying `exception_id`.
@@ -87,7 +87,9 @@ stateDiagram-v2
 
 ---
 
-## Load Test Benchmark (Laptop — Node.js v24 + SQLite Double-Entry Ledger across 3 Banks)
+## Load Test Benchmark (Earlier Embedded-SQLite Build — Node.js v24, 3 Banks)
+
+> Storage is now PostgreSQL. Current PostgreSQL figures (sequential, durable commits) are in [`docs/ARCHITECTURE_DECISIONS.md`](../../docs/ARCHITECTURE_DECISIONS.md#2-verified-performance--reliability-benchmarks); the table below is from the earlier embedded-SQLite build.
 
 | Metric                          | Target Requirement                             | Achieved Result               |
 | :------------------------------ | :--------------------------------------------- | :---------------------------- |

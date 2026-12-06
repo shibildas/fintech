@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { PostgresDatabaseSync } from "@fintech/core";
 import { AuditLogger } from "../../../packages/core/src/index.ts";
 import type { SwitchTransactionRecord } from "./switch-engine.ts";
 
@@ -125,10 +125,10 @@ export function verifySettlementCsvIntegrity(csvContent: string): {
 }
 
 export class SettlementEngine {
-  private readonly db: DatabaseSync;
+  private readonly db: PostgresDatabaseSync;
   private readonly audit: AuditLogger;
 
-  constructor(db: DatabaseSync, audit: AuditLogger) {
+  constructor(db: PostgresDatabaseSync, audit: AuditLogger) {
     this.db = db;
     this.audit = audit;
     this.initSchema();
