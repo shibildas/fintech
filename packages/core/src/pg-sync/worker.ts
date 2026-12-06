@@ -39,7 +39,10 @@ const port = workerData.port as import("node:worker_threads").MessagePort;
 const shared = new Map<string, Promise<PgClient>>();
 const idle = new Map<string, PgClient[]>();
 const schemaOf = new WeakMap<PgClient, string>();
-const dbs = new Map<number, { url: string; schema: string; tx: PgClient | null }>();
+const dbs = new Map<
+  number,
+  { url: string; schema: string; tx: PgClient | null; savepointHeld: boolean }
+>();
 
 function sslFor(url: string): false | { rejectUnauthorized: boolean } {
   const lower = url.toLowerCase();
@@ -110,7 +113,7 @@ async function handle(req: Req): Promise<unknown> {
     case "open": {
       const c = await sharedClient(req.url!);
       await c.query(`CREATE SCHEMA IF NOT EXISTS "${req.schema}"`);
-      dbs.set(req.id, { url: req.url!, schema: req.schema!, tx: null });
+      dbs.set(req.id, { url: req.url!, schema: req.schema!, tx: null, savepointHeld: false });
       return null;
     }
     case "exec": {
@@ -123,7 +126,15 @@ async function handle(req: Req): Promise<unknown> {
       const c = await clientFor(req.id);
       // Inside a transaction a failed statement must not poison the rest of it
       // (SQLite keeps the transaction usable), so each statement gets a savepoint.
-      if (db?.tx) await c.query("SAVEPOINT stmt");
+      // The previous statement's savepoint is released in the same round trip that
+      // sets the next one (COMMIT releases the last), so this costs one extra round
+      // trip per statement instead of two.
+      if (db?.tx) {
+        await c.query(
+          db.savepointHeld ? "RELEASE SAVEPOINT stmt; SAVEPOINT stmt" : "SAVEPOINT stmt"
+        );
+        db.savepointHeld = true;
+      }
       try {
         // Named statements are parsed and planned once per connection, then reused.
         const res = await c.query({
@@ -131,7 +142,6 @@ async function handle(req: Req): Promise<unknown> {
           text: req.sql!,
           values: req.params ?? [],
         });
-        if (db?.tx) await c.query("RELEASE SAVEPOINT stmt");
         if (req.mode === "run") return { changes: res.rowCount ?? 0, lastInsertRowid: 0 };
         if (req.mode === "get") return res.rows[0];
         return res.rows;
@@ -162,6 +172,7 @@ async function handle(req: Req): Promise<unknown> {
         await sleep(2);
       }
       db.tx = client;
+      db.savepointHeld = false;
       return null;
     }
     case "commit":
@@ -170,6 +181,7 @@ async function handle(req: Req): Promise<unknown> {
       if (!db?.tx) throw new Error("cannot commit - no transaction is active");
       const client = db.tx;
       db.tx = null;
+      db.savepointHeld = false;
       try {
         await client.query(req.op === "commit" ? "COMMIT" : "ROLLBACK");
       } finally {
