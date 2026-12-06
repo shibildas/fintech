@@ -1,0 +1,49 @@
+{
+  "case_file_version": "1.0",
+  "generated_at": "2026-12-06T07:00:00.000Z",
+  "dispute": {
+    "id": "DSP-20261206-0001",
+    "customer_id": "cust_anita",
+    "switch_rrn": "632810000123",
+    "category": "DEBITED_NOT_CREDITED",
+    "state": "ESCALATED",
+    "amount_paise": 150000,
+    "amount_inr": "1500.00",
+    "sla_deadline_at": "2026-12-11T07:00:00.000Z",
+    "customer_note": "Amount debited from BANKA but merchant shop@psp2 did not receive credit."
+  },
+  "switch_record": {
+    "rrn": "632810000123",
+    "state": "REVERSAL_REQUESTED",
+    "remitter_bank": "BANKA",
+    "beneficiary_bank": "BANKC",
+    "reconciliation_exception_class": "MISSING_AT_BENEFICIARY"
+  },
+  "risk_decision": {
+    "ruleset_version": "v1.0",
+    "total_score": 25,
+    "action": "ALLOW",
+    "fired_rules": ["NEW_COUNTERPARTY_HIGH_AMOUNT"],
+    "latency_ms": 0.42
+  },
+  "decision_trail": [
+    {
+      "timestamp": "2026-12-06T06:15:00.000Z",
+      "actor": "cust_anita",
+      "transition": "OPEN",
+      "note": "Dispute filed from consumer app history"
+    },
+    {
+      "timestamp": "2026-12-06T06:22:10.000Z",
+      "actor": "risk.admin",
+      "transition": "OPEN -> UNDER_REVIEW",
+      "note": "Verified BANKA debit posting and BANKC timeout"
+    },
+    {
+      "timestamp": "2026-12-06T06:58:00.000Z",
+      "actor": "risk.admin",
+      "transition": "UNDER_REVIEW -> ESCALATED",
+      "note": "Escalated to NPCI/Clearing arbitration with full RRN audit bundle"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: fintech-portal
+    metrics_path: /metrics
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["fintech-stack:7860"]
+
+  - job_name: fintech-p1-switch
+    metrics_path: /p1/metrics
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["fintech-stack:7860"]
+
+  - job_name: fintech-p2-gateway
+    metrics_path: /p2/metrics
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["fintech-stack:7860"]
+
+  - job_name: fintech-p3-consumer-risk
+    metrics_path: /p3/metrics
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["fintech-stack:7860"]
+
+  - job_name: fintech-p4-mandates
+    metrics_path: /p4/metrics
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["fintech-stack:7860"]

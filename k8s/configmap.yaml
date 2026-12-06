@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fintech-stack-config
+  labels:
+    app: fintech-infrastructure-stack
+data:
+  CLOUD_SINGLE_PORT: "true"
+  PORT: "7860"
+  FINTECH_DATA_DIR: "/app/.data"
+  NODE_ENV: "production"

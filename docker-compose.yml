@@ -1,0 +1,53 @@
+services:
+  fintech-stack:
+    build: .
+    ports:
+      - "7860:7860"
+    environment:
+      CLOUD_SINGLE_PORT: "true"
+      PORT: "7860"
+      FINTECH_DATA_DIR: "/app/.data"
+      REDIS_URL: "redis://redis:6379"
+    volumes:
+      - fintech_data:/app/.data
+    depends_on:
+      - redis
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:7860/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - fintech-stack
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3030:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: fintech_grafana_password
+    depends_on:
+      - prometheus
+
+volumes:
+  fintech_data:

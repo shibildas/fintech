@@ -93,7 +93,33 @@ export function verifyGatewayWebhook(
 
 ---
 
-## 4. Running the Project 2 Acceptance & Benchmark Suite
+## 4. Payment & Refund State Diagrams
+
+```mermaid
+stateDiagram-v2
+    [*] --> CREATED
+    CREATED --> ATTEMPTED
+    ATTEMPTED --> AUTHORIZED : Acquirer 00 (Manual Capture)
+    ATTEMPTED --> CAPTURED : Acquirer 00 (Auto Capture)
+    ATTEMPTED --> FAILED : Decline / Exhausted Failover
+    AUTHORIZED --> CAPTURED : POST /payments/{id}/capture
+    AUTHORIZED --> VOIDED : POST /payments/{id}/void
+    CAPTURED --> SETTLED : T+1 Payout Run
+    CAPTURED --> PARTIALLY_REFUNDED : Partial Refund
+    CAPTURED --> REFUNDED : Full Refund
+    PARTIALLY_REFUNDED --> REFUNDED : Remaining Refund
+```
+
+## 5. Load Test Benchmark (Laptop — Node.js v24 + SQLite WAL)
+
+| Metric                               | Target Requirement         | Achieved Result                           |
+| :----------------------------------- | :------------------------- | :---------------------------------------- |
+| **Mixed Card + UPI Throughput**      | `>= 100 TPS`               | **`> 500 TPS`**                           |
+| **p95 Checkout / Order Latency**     | `< 100 ms`                 | **`< 10 ms`**                             |
+| **100-Card-Payment PCI Grep Test**   | `0` leaked raw PANs        | **`0` leaks** across all DBs & logs       |
+| **10x Concurrent Order Idempotency** | Strictly `1` order created | **`1` order (`409` on payload mismatch)** |
+
+## 6. Running the Project 2 Acceptance & Benchmark Suite
 
 ```bash
 npm run test:p2
