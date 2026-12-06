@@ -1,6 +1,12 @@
 import http from "node:http";
 import path from "node:path";
-import { createPortalRouterServer, ensureDataDir } from "@fintech/core";
+import {
+  createPortalRouterServer,
+  ensureDataDir,
+  initCoreStorageSchema,
+  isPostgresUrl,
+  SqlitePostgresSyncManager,
+} from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -39,6 +45,17 @@ function listenLocal(server: http.Server, port: number): Promise<number> {
 
 async function main(): Promise<void> {
   ensureDataDir(DATA_DIR);
+
+  let dbSyncManager: SqlitePostgresSyncManager | null = null;
+  if (isPostgresUrl(process.env.DATABASE_URL)) {
+    dbSyncManager = new SqlitePostgresSyncManager({ dataDir: DATA_DIR });
+    const health = await dbSyncManager.primaryAdapter.ping();
+    await initCoreStorageSchema(dbSyncManager.primaryAdapter);
+    const hydrated = await dbSyncManager.hydrateAll();
+    console.log(
+      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms | hydrated ${hydrated.restoredFiles.length} SQLite DBs)`
+    );
+  }
 
   // 1. Boot Project 1 Switch
   const p1Topo = createSeededTopology({ dataDir: DATA_DIR });
@@ -91,6 +108,14 @@ async function main(): Promise<void> {
     publicServer.listen(PUBLIC_PORT, "0.0.0.0", resolve);
   });
 
+  if (dbSyncManager) {
+    const initialSync = await dbSyncManager.syncAllNow();
+    dbSyncManager.startPeriodicSync(10_000);
+    console.log(
+      `[db:sync]     Synced ${initialSync.syncedFiles.length} DatabaseSync file(s) to PostgreSQL`
+    );
+  }
+
   console.log(`\nFintech Stack Cloud Server listening on http://0.0.0.0:${PUBLIC_PORT}/`);
   console.log(
     `[p1:switch]   /p1/  UI Login: switch.ops / SwitchUser#2026 (user) | switch.admin / SwitchAdmin#2026 (admin) | X-Admin-Token: ${p1Token}`
@@ -107,6 +132,11 @@ async function main(): Promise<void> {
 
   const allServers = [publicServer, s1, s2, s3, s4];
   let isShuttingDown = false;
+  const flushAndCloseDb = async () => {
+    if (dbSyncManager) {
+      await dbSyncManager.stopAndClose().catch(() => undefined);
+    }
+  };
   const shutdown = (signal: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
@@ -114,7 +144,7 @@ async function main(): Promise<void> {
     let pending = allServers.length;
     const forceTimer = setTimeout(() => {
       for (const srv of allServers) srv.closeAllConnections?.();
-      process.exit(0);
+      void flushAndCloseDb().finally(() => process.exit(0));
     }, 5_000);
     forceTimer.unref();
 
@@ -123,7 +153,7 @@ async function main(): Promise<void> {
         pending -= 1;
         if (pending === 0) {
           clearTimeout(forceTimer);
-          process.exit(0);
+          void flushAndCloseDb().finally(() => process.exit(0));
         }
       });
       srv.closeIdleConnections?.();

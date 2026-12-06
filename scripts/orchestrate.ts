@@ -1,6 +1,12 @@
 import http from "node:http";
 import path from "node:path";
-import { createPortalRouterServer, ensureDataDir } from "@fintech/core";
+import {
+  createPortalRouterServer,
+  ensureDataDir,
+  initCoreStorageSchema,
+  isPostgresUrl,
+  SqlitePostgresSyncManager,
+} from "@fintech/core";
 import { CentralSwitch, SwitchAdminApp, createSeededTopology } from "@fintech/project1-switch";
 import { createPersistentGatewayContext, GatewayHttpServer } from "@fintech/project2-gateway";
 import {
@@ -125,6 +131,17 @@ async function main(): Promise<void> {
   }
 
   ensureDataDir(DATA_DIR);
+  let dbSyncManager: SqlitePostgresSyncManager | null = null;
+  if (isPostgresUrl(process.env.DATABASE_URL)) {
+    dbSyncManager = new SqlitePostgresSyncManager({ dataDir: DATA_DIR });
+    const health = await dbSyncManager.primaryAdapter.ping();
+    await initCoreStorageSchema(dbSyncManager.primaryAdapter);
+    const hydrated = await dbSyncManager.hydrateAll();
+    console.log(
+      `[db:postgres] Connected to ${health.target} (${health.serverVersion}, ${health.latencyMs}ms | hydrated ${hydrated.restoredFiles.length} SQLite DBs)`
+    );
+  }
+
   const targets = parseTargets(process.argv.slice(2));
   const portalPort = Number(process.env.PORTAL_PORT ?? 3000);
   const switchPort = Number(process.env.SWITCH_PORT ?? 3001);
@@ -157,23 +174,42 @@ async function main(): Promise<void> {
     servers.push(portalServer);
   }
 
+  if (dbSyncManager) {
+    const initialSync = await dbSyncManager.syncAllNow();
+    dbSyncManager.startPeriodicSync(10_000);
+    console.log(
+      `[db:sync]     Synced ${initialSync.syncedFiles.length} DatabaseSync file(s) to PostgreSQL (periodic sync every 10s)`
+    );
+  }
+
   console.log(
-    `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
+    dbSyncManager
+      ? `\nFintech stack orchestrator ready (PostgreSQL sync active: ${dbSyncManager.primaryAdapter.redactedTarget}). Press Ctrl+C to stop.`
+      : `\nFintech stack orchestrator ready (SQLite persisted under ${DATA_DIR}). Press Ctrl+C to stop.`
   );
 
   let isShuttingDown = false;
+  const closeExternalDb = async () => {
+    if (dbSyncManager) {
+      await dbSyncManager.stopAndClose().catch(() => undefined);
+    }
+  };
+
   const shutdown = (signal: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
     console.log(`\nReceived ${signal}, gracefully shutting down ${servers.length} server(s)...`);
     let pending = servers.length;
-    if (pending === 0) process.exit(0);
+    if (pending === 0) {
+      void closeExternalDb().finally(() => process.exit(0));
+      return;
+    }
 
     const forceTimer = setTimeout(() => {
       for (const server of servers) {
         server.closeAllConnections?.();
       }
-      process.exit(0);
+      void closeExternalDb().finally(() => process.exit(0));
     }, 5_000);
     forceTimer.unref();
 
@@ -182,7 +218,7 @@ async function main(): Promise<void> {
         pending -= 1;
         if (pending === 0) {
           clearTimeout(forceTimer);
-          process.exit(0);
+          void closeExternalDb().finally(() => process.exit(0));
         }
       });
       server.closeIdleConnections?.();
