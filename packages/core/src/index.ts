@@ -31,4 +31,7 @@ export * from "./http-ui-helpers.ts";
 export * from "./portal-ui.ts";
 export * from "./portal-router.ts";
 export * from "./ui-auth.ts";
+export * from "./jwt-auth.ts";
+export * from "./metrics.ts";
+export * from "./event-stream.ts";
 export * from "./validators.ts";

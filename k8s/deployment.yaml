@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fintech-infrastructure-stack
+  labels:
+    app: fintech-infrastructure-stack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fintech-infrastructure-stack
+  template:
+    metadata:
+      labels:
+        app: fintech-infrastructure-stack
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics?format=prometheus"
+        prometheus.io/port: "7860"
+    spec:
+      containers:
+        - name: fintech-stack
+          image: fintech-infrastructure-stack:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 7860
+              name: http
+          envFrom:
+            - configMapRef:
+                name: fintech-stack-config
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 7860
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 7860
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"

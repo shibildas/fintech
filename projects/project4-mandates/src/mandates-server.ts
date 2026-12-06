@@ -6,6 +6,8 @@ import {
   timingSafeTokenEqual,
   writeJsonResponse,
   writeHtmlResponse,
+  ServiceMetricsCollector,
+  wantsPrometheusFormat,
   validateAnchorDay,
   validatePinOrOtp,
   validatePositivePaise,
@@ -26,6 +28,7 @@ export {
  */
 export class MandatesHttpServer {
   public readonly ctx: MandatesHttpServerContext;
+  public readonly metrics = new ServiceMetricsCollector("project4-mandates");
 
   constructor(ctx: MandatesHttpServerContext) {
     this.ctx = ctx;
@@ -48,10 +51,14 @@ export class MandatesHttpServer {
 
   public createHttpServer(): http.Server {
     return http.createServer(async (req, res) => {
+      const startMs = performance.now();
       const method = (req.method ?? "GET").toUpperCase();
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const pathname = url.pathname;
       const origin = req.headers.origin;
+      res.once("finish", () => {
+        this.metrics.record(method, pathname, res.statusCode, performance.now() - startMs);
+      });
 
       if (method === "OPTIONS") {
         res.writeHead(204, buildCorsHeaders(origin));
@@ -62,6 +69,15 @@ export class MandatesHttpServer {
       try {
         if (method === "GET" && pathname === "/") {
           writeHtmlResponse(res, 200, renderMandatesUiHtml(), origin);
+          return;
+        }
+        if (method === "GET" && pathname === "/metrics") {
+          if (wantsPrometheusFormat(url.searchParams, req.headers.accept)) {
+            res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+            res.end(this.metrics.toPrometheusText());
+          } else {
+            writeJsonResponse(res, 200, this.metrics.getSnapshot(), origin);
+          }
           return;
         }
         if (method === "GET" && pathname === "/health") {
@@ -99,6 +115,18 @@ export class MandatesHttpServer {
           writeJsonResponse(res, 200, { user: out.user }, origin, {
             "set-cookie": out.setCookieHeader,
           });
+          return;
+        }
+        if (method === "POST" && pathname === "/api/auth/token") {
+          const out = this.ctx.uiAuth.issueJwtLogin(
+            String(json.username ?? ""),
+            String(json.password ?? "")
+          );
+          if (!out) {
+            writeJsonResponse(res, 401, { error: "Invalid username or password" }, origin);
+            return;
+          }
+          writeJsonResponse(res, 200, { ...out.token, user: out.user }, origin);
           return;
         }
         if (method === "POST" && pathname === "/api/auth/logout") {

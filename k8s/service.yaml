@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fintech-infrastructure-stack
+  labels:
+    app: fintech-infrastructure-stack
+spec:
+  type: ClusterIP
+  selector:
+    app: fintech-infrastructure-stack
+  ports:
+    - name: http
+      port: 80
+      targetPort: 7860

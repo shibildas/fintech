@@ -7,6 +7,8 @@ import {
   timingSafeTokenEqual,
   writeJsonResponse,
   writeHtmlResponse,
+  ServiceMetricsCollector,
+  wantsPrometheusFormat,
   validateIndianMobile,
   validateNonEmptyString,
   validatePinOrOtp,
@@ -14,6 +16,11 @@ import {
 } from "@fintech/core";
 import type { PayPathType } from "./pay-flows.ts";
 import { renderConsumerUiHtml } from "./consumer-ui.ts";
+import {
+  buildConsumerPwaManifest,
+  renderConsumerMobilePwaHtml,
+  type MobileMandateApprovalItem,
+} from "./mobile-pwa-ui.ts";
 import type { ConsumerHttpServerContext } from "./consumer-context.ts";
 import { handleConsumerOpsRoute } from "./consumer-ops-routes.ts";
 
@@ -27,6 +34,18 @@ export {
  */
 export class ConsumerHttpServer {
   public readonly ctx: ConsumerHttpServerContext;
+  public readonly metrics = new ServiceMetricsCollector("project3-consumer-app");
+  private readonly mobileMandates: MobileMandateApprovalItem[] = [
+    {
+      id: "mnd_autopay_demo_01",
+      merchantName: "Acme Cloud Pro",
+      umrn: "UMRN202612060001",
+      maxAmountPaise: 150_000,
+      frequency: "MONTHLY",
+      state: "PENDING_APPROVAL",
+      updatedAt: new Date().toISOString(),
+    },
+  ];
   private readonly onboardingTokens = new Map<
     string,
     { customerId: string; expiresAtMs: number }
@@ -110,10 +129,14 @@ export class ConsumerHttpServer {
 
   public createHttpServer(): http.Server {
     return http.createServer(async (req, res) => {
+      const startMs = performance.now();
       const method = (req.method ?? "GET").toUpperCase();
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const pathname = url.pathname;
       const origin = req.headers.origin;
+      res.once("finish", () => {
+        this.metrics.record(method, pathname, res.statusCode, performance.now() - startMs);
+      });
 
       if (method === "OPTIONS") {
         res.writeHead(204, buildCorsHeaders(origin));
@@ -124,6 +147,46 @@ export class ConsumerHttpServer {
       try {
         if (method === "GET" && pathname === "/") {
           writeHtmlResponse(res, 200, renderConsumerUiHtml(), origin);
+          return;
+        }
+        if (method === "GET" && pathname === "/mobile") {
+          writeHtmlResponse(res, 200, renderConsumerMobilePwaHtml(), origin);
+          return;
+        }
+        if (method === "GET" && pathname === "/manifest.webmanifest") {
+          res.writeHead(200, {
+            ...buildCorsHeaders(origin),
+            "content-type": "application/manifest+json; charset=utf-8",
+          });
+          res.end(JSON.stringify(buildConsumerPwaManifest(), null, 2));
+          return;
+        }
+        if (method === "GET" && pathname === "/api/mandates") {
+          writeJsonResponse(res, 200, { mandates: this.mobileMandates }, origin);
+          return;
+        }
+        const mApproveMatch = pathname.match(/^\/api\/mandates\/([^/]+)\/approve$/);
+        if (method === "POST" && mApproveMatch) {
+          const { json } = await readRawAndJsonBody(req);
+          validatePinOrOtp(json.pin ?? "1234", "pin");
+          const targetId = decodeURIComponent(mApproveMatch[1] ?? "");
+          const found = this.mobileMandates.find((m) => m.id === targetId);
+          if (!found) {
+            writeJsonResponse(res, 404, { error: `Mandate "${targetId}" not found` }, origin);
+            return;
+          }
+          found.state = "ACTIVE";
+          found.updatedAt = new Date().toISOString();
+          writeJsonResponse(res, 200, { mandate: found }, origin);
+          return;
+        }
+        if (method === "GET" && pathname === "/metrics") {
+          if (wantsPrometheusFormat(url.searchParams, req.headers.accept)) {
+            res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+            res.end(this.metrics.toPrometheusText());
+          } else {
+            writeJsonResponse(res, 200, this.metrics.getSnapshot(), origin);
+          }
           return;
         }
         if (method === "GET" && pathname === "/health") {
@@ -161,6 +224,18 @@ export class ConsumerHttpServer {
           writeJsonResponse(res, 200, { user: out.user }, origin, {
             "set-cookie": out.setCookieHeader,
           });
+          return;
+        }
+        if (method === "POST" && pathname === "/api/auth/token") {
+          const out = this.ctx.uiAuth.issueJwtLogin(
+            String(json.username ?? ""),
+            String(json.password ?? "")
+          );
+          if (!out) {
+            writeJsonResponse(res, 401, { error: "Invalid username or password" }, origin);
+            return;
+          }
+          writeJsonResponse(res, 200, { ...out.token, user: out.user }, origin);
           return;
         }
         if (method === "POST" && pathname === "/api/auth/logout") {
@@ -432,7 +507,9 @@ export class ConsumerHttpServer {
 
         if (pathname.startsWith("/api/risk/") || pathname.startsWith("/api/disputes")) {
           this.requireOpsToken(req);
-          if (handleConsumerOpsRoute({ ctx: this.ctx, method, pathname, json, res, origin })) {
+          if (
+            await handleConsumerOpsRoute({ ctx: this.ctx, method, pathname, json, res, origin })
+          ) {
             return;
           }
         }

@@ -9,3 +9,5 @@ services:
         value: "true"
       - key: FINTECH_DATA_DIR
         value: /app/.data
+      - key: ENABLE_GEMINI_COPILOT
+        value: "false"

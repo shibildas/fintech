@@ -1,5 +1,6 @@
 import http from "node:http";
 import { writeHtmlResponse, writeJsonResponse } from "./http-ui-helpers.ts";
+import { ServiceMetricsCollector, wantsPrometheusFormat } from "./metrics.ts";
 import { PORTAL_MICRO_APPS, renderPortalShellHtml, type PortalAppId } from "./portal-ui.ts";
 
 /**
@@ -148,11 +149,26 @@ export function createPortalRouterServer(params: {
   mode: "cloud-single-port" | "local-portal";
   environmentLabel?: string;
 }): http.Server {
+  const metrics = new ServiceMetricsCollector("portal-router");
   return http.createServer((req, res) => {
+    const startMs = performance.now();
     const rawUrl = req.url ?? "/";
     const origin = req.headers.origin;
     const parsed = new URL(rawUrl, "http://127.0.0.1");
     const pathname = parsed.pathname;
+    res.once("finish", () => {
+      metrics.record(req.method ?? "GET", pathname, res.statusCode, performance.now() - startMs);
+    });
+
+    if (pathname === "/metrics") {
+      if (wantsPrometheusFormat(parsed.searchParams, req.headers.accept)) {
+        res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+        res.end(metrics.toPrometheusText());
+      } else {
+        writeJsonResponse(res, 200, metrics.getSnapshot(), origin);
+      }
+      return;
+    }
 
     if (pathname === "/" || pathname === "") {
       const html = renderPortalShellHtml({

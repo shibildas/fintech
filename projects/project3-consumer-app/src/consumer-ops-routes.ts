@@ -2,19 +2,25 @@ import type http from "node:http";
 import { writeJsonResponse } from "@fintech/core";
 import type { DisputeCategory } from "./dispute-desk.ts";
 import type { ConsumerHttpServerContext } from "./consumer-context.ts";
+import {
+  compileNaturalLanguageRule,
+  isGeminiCopilotEnabled,
+  setGeminiCopilotFlag,
+  summarizeDisputeCaseFile,
+} from "./llm-risk-copilot.ts";
 
 /**
- * Slice 05 — Ops Risk Engine, Shadow Mode & Dispute Desk route handler.
+ * Slice 05 — Ops Risk Engine, Shadow Mode, LLM Rule Copilot & Dispute Desk route handler.
  * Returns true if the route was handled.
  */
-export function handleConsumerOpsRoute(params: {
+export async function handleConsumerOpsRoute(params: {
   ctx: ConsumerHttpServerContext;
   method: string;
   pathname: string;
   json: Record<string, unknown>;
   res: http.ServerResponse;
   origin?: string;
-}): boolean {
+}): Promise<boolean> {
   const { ctx, method, pathname, json, res, origin } = params;
 
   if (method === "POST" && pathname === "/api/risk/score") {
@@ -112,6 +118,62 @@ export function handleConsumerOpsRoute(params: {
       ctx.disputes.generateEscalatedCaseFile(decodeURIComponent(cfMatch[1])),
       origin
     );
+    return true;
+  }
+
+  if (method === "GET" && pathname === "/api/risk/copilot-flag") {
+    writeJsonResponse(
+      res,
+      200,
+      {
+        enabled: isGeminiCopilotEnabled(),
+        envFlag: process.env.ENABLE_GEMINI_COPILOT ?? "false",
+        apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      },
+      origin
+    );
+    return true;
+  }
+
+  if (method === "PUT" && pathname === "/api/risk/copilot-flag") {
+    const enabled = setGeminiCopilotFlag(Boolean(json.enabled));
+    writeJsonResponse(
+      res,
+      200,
+      {
+        enabled,
+        apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      },
+      origin
+    );
+    return true;
+  }
+
+  if (method === "POST" && pathname === "/api/risk/compile-rule") {
+    const compiled = await compileNaturalLanguageRule({
+      prompt: String(json.prompt ?? ""),
+      ruleId: json.ruleId ? String(json.ruleId) : undefined,
+    });
+    writeJsonResponse(res, 200, compiled, origin);
+    return true;
+  }
+
+  const sumMatch = pathname.match(/^\/api\/disputes\/([^/]+)\/summarize$/);
+  if (method === "POST" && sumMatch) {
+    const dispute = ctx.disputes.getDispute(decodeURIComponent(sumMatch[1] ?? ""));
+    if (!dispute) {
+      writeJsonResponse(res, 404, { error: "Dispute not found" }, origin);
+      return true;
+    }
+    const summary = summarizeDisputeCaseFile({
+      dispute_id: dispute.id,
+      category: dispute.category,
+      state: dispute.state,
+      amount_paise: dispute.amount_paise,
+      switch_rrn: dispute.switch_rrn,
+      sla_deadline_iso: dispute.sla_deadline_at,
+    });
+    writeJsonResponse(res, 200, summary, origin);
     return true;
   }
 
