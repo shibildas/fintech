@@ -1,7 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { evaluateRiskRuleAst } from "@fintech/core";
-import { compileNaturalLanguageRule, summarizeDisputeCaseFile } from "../src/llm-risk-copilot.ts";
+import {
+  compileNaturalLanguageRule,
+  isGeminiCopilotEnabled,
+  setGeminiCopilotFlag,
+  summarizeDisputeCaseFile,
+} from "../src/llm-risk-copilot.ts";
 
 describe("Slice 4 — Schema-Validated LLM Risk Rule Compiler & Dispute Summarizer", () => {
   it("compiles NL policy deterministically into SHADOW-staged AST when no API key is configured", async () => {
@@ -59,6 +64,32 @@ describe("Slice 4 — Schema-Validated LLM Risk Rule Compiler & Dispute Summariz
     });
     assert.equal(badFieldRes.source, "deterministic_fallback");
     assert.match(badFieldRes.fallback_reason ?? "", /Disallowed risk feature field/);
+  });
+
+  it("respects ENABLE_GEMINI_COPILOT feature flag (defaults off, supports runtime toggle)", async () => {
+    setGeminiCopilotFlag(null);
+    const prevFlag = process.env.ENABLE_GEMINI_COPILOT;
+    const prevKey = process.env.GEMINI_API_KEY;
+    try {
+      delete process.env.ENABLE_GEMINI_COPILOT;
+      process.env.GEMINI_API_KEY = "dummy_test_key";
+
+      assert.equal(isGeminiCopilotEnabled(), false);
+      const offRes = await compileNaturalLanguageRule({
+        prompt: "Step up transactions over ₹3,000 to a new counterparty",
+      });
+      assert.equal(offRes.source, "deterministic_fallback");
+      assert.equal(offRes.fallback_reason, "GEMINI_FEATURE_FLAG_DISABLED");
+
+      assert.equal(setGeminiCopilotFlag(true), true);
+      assert.equal(isGeminiCopilotEnabled(), true);
+    } finally {
+      setGeminiCopilotFlag(null);
+      if (prevFlag === undefined) delete process.env.ENABLE_GEMINI_COPILOT;
+      else process.env.ENABLE_GEMINI_COPILOT = prevFlag;
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
   });
 
   it("summarizes dispute case files deterministically", () => {

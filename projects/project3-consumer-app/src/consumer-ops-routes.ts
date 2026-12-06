@@ -2,7 +2,12 @@ import type http from "node:http";
 import { writeJsonResponse } from "@fintech/core";
 import type { DisputeCategory } from "./dispute-desk.ts";
 import type { ConsumerHttpServerContext } from "./consumer-context.ts";
-import { compileNaturalLanguageRule, summarizeDisputeCaseFile } from "./llm-risk-copilot.ts";
+import {
+  compileNaturalLanguageRule,
+  isGeminiCopilotEnabled,
+  setGeminiCopilotFlag,
+  summarizeDisputeCaseFile,
+} from "./llm-risk-copilot.ts";
 
 /**
  * Slice 05 — Ops Risk Engine, Shadow Mode, LLM Rule Copilot & Dispute Desk route handler.
@@ -111,6 +116,34 @@ export async function handleConsumerOpsRoute(params: {
       res,
       200,
       ctx.disputes.generateEscalatedCaseFile(decodeURIComponent(cfMatch[1])),
+      origin
+    );
+    return true;
+  }
+
+  if (method === "GET" && pathname === "/api/risk/copilot-flag") {
+    writeJsonResponse(
+      res,
+      200,
+      {
+        enabled: isGeminiCopilotEnabled(),
+        envFlag: process.env.ENABLE_GEMINI_COPILOT ?? "false",
+        apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      },
+      origin
+    );
+    return true;
+  }
+
+  if (method === "PUT" && pathname === "/api/risk/copilot-flag") {
+    const enabled = setGeminiCopilotFlag(Boolean(json.enabled));
+    writeJsonResponse(
+      res,
+      200,
+      {
+        enabled,
+        apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      },
       origin
     );
     return true;

@@ -43,15 +43,39 @@ export interface DisputeSummaryResult {
 
 export type LlmJsonProvider = (systemPrompt: string, userPrompt: string) => Promise<string>;
 
+let runtimeGeminiOverride: boolean | null = null;
+
 /**
- * Default Gemini REST provider over native `fetch` (returns null if `GEMINI_API_KEY` is unset).
+ * Sets or clears a runtime override for the Gemini Copilot feature flag (Admin Ops toggle).
+ */
+export function setGeminiCopilotFlag(enabled: boolean | null): boolean {
+  runtimeGeminiOverride = enabled;
+  return isGeminiCopilotEnabled();
+}
+
+/**
+ * Returns true only when `ENABLE_GEMINI_COPILOT=true` (or enabled via Admin runtime toggle).
+ * Defaults to `false` so live LLM calls are opt-in and never fire unexpectedly.
+ */
+export function isGeminiCopilotEnabled(): boolean {
+  if (runtimeGeminiOverride !== null) return runtimeGeminiOverride;
+  return process.env.ENABLE_GEMINI_COPILOT?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Default Gemini REST provider over native `fetch` (returns null if feature flag is off or key unset).
  */
 async function callGeminiIfConfigured(
   systemPrompt: string,
   userPrompt: string
-): Promise<string | null> {
+): Promise<{ text: string | null; reason: string | null }> {
+  if (!isGeminiCopilotEnabled()) {
+    return { text: null, reason: "GEMINI_FEATURE_FLAG_DISABLED" };
+  }
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
+  if (!apiKey) {
+    return { text: null, reason: "LLM_API_KEY_NOT_CONFIGURED" };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4_000);
@@ -70,7 +94,7 @@ async function callGeminiIfConfigured(
     const payload = (await resp.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
-    return payload.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+    return { text: payload.candidates?.[0]?.content?.parts?.[0]?.text ?? null, reason: null };
   } finally {
     clearTimeout(timer);
   }
@@ -143,12 +167,22 @@ export async function compileNaturalLanguageRule(params: {
     [...ALLOWED_COPILOT_RISK_FEATURES].join(", ");
 
   try {
-    const raw = params.llmProvider
-      ? await params.llmProvider(systemPrompt, prompt)
-      : await callGeminiIfConfigured(systemPrompt, prompt);
+    let raw: string | null;
+    let skipReason: string | null = null;
+    if (params.llmProvider) {
+      raw = await params.llmProvider(systemPrompt, prompt);
+    } else {
+      const res = await callGeminiIfConfigured(systemPrompt, prompt);
+      raw = res.text;
+      skipReason = res.reason;
+    }
 
     if (!raw) {
-      return deterministicCompileRuleFallback(prompt, ruleId, "LLM_API_KEY_NOT_CONFIGURED");
+      return deterministicCompileRuleFallback(
+        prompt,
+        ruleId,
+        skipReason ?? "LLM_API_KEY_NOT_CONFIGURED"
+      );
     }
 
     const parsed = JSON.parse(raw) as {
