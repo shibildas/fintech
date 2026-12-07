@@ -37,7 +37,7 @@ describe("Slice 01 — Project 1 Switch Interactive HTTP UI, Strict Token Auth, 
       const htmlRes = await fetch(`${base}/`, { headers: { origin: "http://127.0.0.1:3002" } });
       assert.equal(htmlRes.status, 200);
       assert.equal(htmlRes.headers.get("access-control-allow-origin"), "http://127.0.0.1:3002");
-      assert.ok((await htmlRes.text()).includes("Execute 6-Hop UPI Pay"));
+      assert.ok((await htmlRes.text()).includes("Send a test payment"));
 
       const badJsonRes = await fetch(`${base}/api/pay-demo`, {
         method: "POST",

@@ -1,6 +1,7 @@
 import type http from "node:http";
 import fs from "node:fs";
-export { escapeHtml, renderFintechShellHtml } from "./ui-shell.ts";
+export { escapeHtml, renderFintechShellHtml, demoPasswordFor } from "./ui-shell.ts";
+export type { ShellNavTab, LoginAccountHint } from "./ui-shell.ts";
 
 /**
  * Shared HTTP Utilities (CORS allowlist, JSON body parser, status mapping & response writers).

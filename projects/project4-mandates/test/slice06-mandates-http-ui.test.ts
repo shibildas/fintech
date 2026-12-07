@@ -23,7 +23,7 @@ describe("Slice 06 — Project 4 Mandates Live HTTP Server, Fake Clock Persisten
       // 1. UI HTML, missing token (401), invalid clock inputs (400 without bricking server)
       const ui = await fetch(`${base}/`);
       assert.equal(ui.status, 200);
-      assert.ok((await ui.text()).includes("Confirm Cap Re-Auth"));
+      assert.ok((await ui.text()).includes("Approve new limit"));
 
       assert.equal((await fetch(`${base}/api/clock`)).status, 401);
       assert.equal(

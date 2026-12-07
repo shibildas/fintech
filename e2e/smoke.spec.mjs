@@ -16,18 +16,40 @@ test.describe("Fintech 4-Rail Stack — Browser E2E Smoke Suite", () => {
     }
   });
 
-  test("Project 2 Demo Store & Hosted Checkout render cleanly", async ({ page }) => {
+  test("Project 2 shopper buys from the Demo Store through Hosted Checkout without signing in", async ({
+    page,
+  }) => {
     await page.goto("/p2/store");
     await expect(page.locator("h1")).toContainText("Acme Demo Store");
-    await expect(
-      page.locator("button", { hasText: "Buy with Hosted Checkout" }).first()
-    ).toBeVisible();
+    await page.locator("button", { hasText: "Buy now" }).last().click();
+    await expect(page.locator("#payBtn")).toContainText("Pay ₹");
+    await page.fill("#upiPin", "1234");
+    await page.click("#payBtn");
+    await expect(page.locator("#doneTitle")).toHaveText("Payment successful");
+    await page.click("#backLink");
+    await expect(page.locator("#banner")).toContainText("your order is confirmed");
   });
 
-  test("Project 3 Mobile-First PWA Pay Flow & Mandate Approval tab work", async ({ page }) => {
+  test("Project 3 customer app: setup, pay a UPI ID, then see AutoPay", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/p3/mobile");
-    await expect(page.locator("h1")).toContainText("UPI Mobile");
+    await expect(page.locator("h1")).toContainText("UPI Pay");
+
+    await page.click("#suSend");
+    await page.fill("#suOtp", "123456");
+    await page.click("#suVerify");
+    await page.fill("#suPin", "1234");
+    await page.fill("#suPin2", "1234");
+    await page.click("#suFinish");
+    await expect(page.locator("#myVpa")).toContainText("@psp1");
+
+    await page.click('button[data-pay="VPA"]');
+    await page.fill("#payTarget", "shop@psp2");
+    await page.fill("#payAmt", "250");
+    await page.click("#payNext");
+    await page.fill("#cfPin", "1234");
+    await page.click("#cfPay");
+    await expect(page.locator("#rsTitle")).toHaveText("₹250.00 paid");
 
     await page.click('button[data-view="mandates"]');
     await expect(page.locator("#mandateList")).toContainText("Acme Cloud Pro");
