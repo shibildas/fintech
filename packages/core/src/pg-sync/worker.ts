@@ -53,7 +53,13 @@ function sslFor(url: string): false | { rejectUnauthorized: boolean } {
 }
 
 async function connect(url: string): Promise<PgClient> {
-  const client = new Client({ connectionString: url, ssl: sslFor(url) });
+  // Fail fast (instead of hanging until the OS TCP timeout) when the host can't be reached,
+  // e.g. an IPv6-only database address from a host without IPv6.
+  const client = new Client({
+    connectionString: url,
+    ssl: sslFor(url),
+    connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS ?? 15_000),
+  });
   client.on("error", () => undefined);
   await client.connect();
   await client.query("SET lock_timeout = '5s'; SET client_min_messages = warning;");
