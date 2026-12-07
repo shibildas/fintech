@@ -37,8 +37,39 @@ function listenLocal(server: http.Server, port: number): Promise<number> {
   });
 }
 
+/**
+ * Placeholder handler used while the services boot: hosts such as Render only check that
+ * $PORT is open, and booting can take a while against a remote PostgreSQL.
+ */
+function startingUp(req: http.IncomingMessage, res: http.ServerResponse): void {
+  const isHtml = (req.headers.accept ?? "").includes("text/html");
+  res.writeHead(503, {
+    "content-type": isHtml ? "text/html; charset=utf-8" : "application/json",
+    "retry-after": "5",
+  });
+  res.end(
+    isHtml
+      ? '<!doctype html><meta http-equiv="refresh" content="5"><title>Starting…</title><p style="font:16px system-ui;margin:40px">The fintech stack is starting up. This page reloads by itself.</p>'
+      : JSON.stringify({ status: "STARTING" })
+  );
+}
+
 async function main(): Promise<void> {
   ensureDataDir(DATA_DIR);
+
+  // Open the public port before the (synchronous, database-heavy) boot so the host's port
+  // scan succeeds; requests are answered with "starting up" until the router is ready.
+  let handler: http.Server | null = null;
+  const publicServer = http.createServer((req, res) => {
+    if (handler) handler.emit("request", req, res);
+    else startingUp(req, res);
+  });
+  await new Promise<void>((resolve, reject) => {
+    publicServer.once("error", reject);
+    publicServer.listen(PUBLIC_PORT, "0.0.0.0", resolve);
+  });
+  console.log(`[boot] Port ${PUBLIC_PORT} is open; starting services…`);
+  const bootStarted = Date.now();
 
   const dbTarget = resolveDatabaseUrl().replace(/:\/\/([^:@/]+):[^@]+@/, "://$1:***@");
   console.log(`[db:postgres] Storage: ${dbTarget}`);
@@ -59,14 +90,17 @@ async function main(): Promise<void> {
   const p1Token = process.env.P1_ADMIN_TOKEN ?? "p1_dev_admin_token_2026";
   const s1 = new SwitchAdminApp({ sw, topology: p1Topo, adminToken: p1Token }).createHttpServer();
 
+  console.log(`[boot] Switch ready (${Date.now() - bootStarted} ms)`);
   // 2. Boot Project 2 Gateway
   const p2Ctx = createPersistentGatewayContext({ dataDir: DATA_DIR });
   const s2 = new GatewayHttpServer(p2Ctx).createHttpServer();
 
+  console.log(`[boot] Gateway ready (${Date.now() - bootStarted} ms)`);
   // 3. Boot Project 3 Consumer & Risk
   const p3Ctx = createPersistentConsumerContext({ dataDir: DATA_DIR });
   const s3 = new ConsumerHttpServer(p3Ctx).createHttpServer();
 
+  console.log(`[boot] Consumer app ready (${Date.now() - bootStarted} ms)`);
   // 4. Boot Project 4 Mandates
   const p4Ctx = createPersistentMandatesContext({ dataDir: DATA_DIR });
   const s4 = new MandatesHttpServer(p4Ctx).createHttpServer();
@@ -78,20 +112,17 @@ async function main(): Promise<void> {
     p4: await listenLocal(s4, 0),
   };
 
-  // 5. Public Single-Port Common MFE Portal & Reverse Proxy on 0.0.0.0:$PORT
-  const publicServer = createPortalRouterServer({
+  // 5. Hand the open public port to the Common MFE Portal & Reverse Proxy
+  handler = createPortalRouterServer({
     ports,
     mode: "cloud-single-port",
     environmentLabel:
       process.env.RENDER === "true" ? "Render Cloud MFE Host" : "Single-Port MFE Host",
   });
 
-  await new Promise<void>((resolve, reject) => {
-    publicServer.once("error", reject);
-    publicServer.listen(PUBLIC_PORT, "0.0.0.0", resolve);
-  });
-
-  console.log(`\nFintech Stack Cloud Server listening on http://0.0.0.0:${PUBLIC_PORT}/`);
+  console.log(
+    `\nFintech Stack Cloud Server listening on http://0.0.0.0:${PUBLIC_PORT}/ (booted in ${Date.now() - bootStarted} ms)`
+  );
   console.log(
     `[p1:switch]   /p1/  UI Login: switch.ops / SwitchUser#2026 (user) | switch.admin / SwitchAdmin#2026 (admin) | X-Admin-Token: ${p1Token}`
   );
@@ -137,5 +168,10 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   console.error("Failed to start cloud server:", err);
+  if ((err as { name?: string })?.name === "PostgresError") {
+    console.error(
+      "[boot] Could not use PostgreSQL. Check DATABASE_URL: on Render with Supabase, use the Session pooler connection string (IPv4), not the direct db.<ref>.supabase.co host."
+    );
+  }
   process.exit(1);
 });
