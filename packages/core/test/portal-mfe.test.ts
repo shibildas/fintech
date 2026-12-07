@@ -30,10 +30,10 @@ function closeServer(server: http.Server): Promise<void> {
 describe("Common MFE Portal UI & Security Hardening", () => {
   it("Renders all 4 microfrontends and strictly allowlists ?app= initialApp", () => {
     const cleanHtml = renderPortalShellHtml({ initialApp: "p2" });
-    assert.ok(cleanHtml.includes("Central Switch"));
+    assert.ok(cleanHtml.includes("UPI Switch"));
     assert.ok(cleanHtml.includes("Payment Gateway"));
-    assert.ok(cleanHtml.includes("Consumer &amp; Risk"));
-    assert.ok(cleanHtml.includes("Mandates"));
+    assert.ok(cleanHtml.includes("UPI App &amp; Risk"));
+    assert.ok(cleanHtml.includes("AutoPay &amp; Billing"));
     assert.ok(!cleanHtml.includes("SQLite"));
     assert.ok(!cleanHtml.includes("HttpOnly"));
     assert.ok(!cleanHtml.includes("Render-ready"));

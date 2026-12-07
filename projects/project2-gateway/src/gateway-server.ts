@@ -17,6 +17,7 @@ import { runPciGrepTest } from "./token-vault.ts";
 import { renderGatewayUiHtml } from "./gateway-ui.ts";
 import { renderHostedCheckoutHtml, renderDemoMerchantStoreHtml } from "./checkout-and-store-ui.ts";
 import type { GatewayHttpServerContext } from "./gateway-context.ts";
+import { handleStorefrontRoute } from "./storefront-routes.ts";
 
 export {
   createPersistentGatewayContext,
@@ -173,6 +174,7 @@ export class GatewayHttpServer {
         }
 
         const { rawBody, json } = await readRawAndJsonBody(req);
+        if (await handleStorefrontRoute(this.ctx, method, pathname, json, res, origin)) return;
 
         // UI Session Auth (scrypt hashed passwords in SQLite + HttpOnly cookie)
         if (method === "GET" && pathname === "/api/auth/me") {
@@ -277,6 +279,17 @@ export class GatewayHttpServer {
           this.assertOwnership("payments", paymentId, auth.merchant.id);
           const voided = this.ctx.gateway.voidPayment(paymentId);
           writeJsonResponse(res, 200, { payment: voided }, origin);
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/payments") {
+          const payments = this.ctx.gateway.gatewayDb
+            .prepare(
+              `SELECT id, order_id, method, amount_paise, refunded_amount_paise, state, acquirer_id, created_at
+                 FROM payments WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 50`
+            )
+            .all(auth.merchant.id);
+          writeJsonResponse(res, 200, { payments }, origin);
           return;
         }
 

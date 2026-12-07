@@ -25,51 +25,54 @@ export interface PortalMicroApp {
 export const PORTAL_MICRO_APPS: readonly PortalMicroApp[] = [
   {
     id: "p1",
-    name: "UPI Central Switch",
-    shortLabel: "Central Switch",
-    tagline: "Real-time payment clearing, bank routing, settlement netting, and reconciliation.",
+    name: "UPI Switch",
+    shortLabel: "UPI Switch",
+    tagline:
+      "For bank operations teams: route UPI payments between banks, run outage drills and settle the day.",
     route: "/p1/",
     accent: "#2563eb",
     accentSoft: "#eff6ff",
     iconSvg:
       '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>',
-    highlights: ["Instant Clearing", "Bank Routing", "Settlement & Recon"],
+    highlights: ["Bank balances", "Outage drills", "Settlement"],
   },
   {
     id: "p2",
-    name: "Merchant Payment Gateway",
+    name: "Payment Gateway",
     shortLabel: "Payment Gateway",
-    tagline: "Accept card and UPI checkouts with smart acquirer failover and refunds.",
+    tagline: "For merchants: take card and UPI payments, refund them and get paid out.",
     route: "/p2/",
     accent: "#7c3aed",
     accentSoft: "#f5f3ff",
     iconSvg:
       '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
-    highlights: ["Card & UPI Checkout", "Smart Failover", "Refunds & Alerts"],
+    highlights: ["Checkout", "Refunds", "Payouts"],
   },
   {
     id: "p3",
-    name: "Consumer App & Risk",
-    shortLabel: "Consumer & Risk",
-    tagline: "Customer UPI experience paired with real-time fraud protection and disputes.",
+    name: "UPI App & Risk",
+    shortLabel: "UPI App & Risk",
+    tagline:
+      "For customers and risk teams: a UPI app to pay anyone, plus fraud checks and disputes.",
     route: "/p3/",
     accent: "#059669",
     accentSoft: "#ecfdf5",
     iconSvg:
       '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
-    highlights: ["Consumer UPI", "Fraud Protection", "Dispute Resolution"],
+    highlights: ["Customer app", "Fraud checks", "Disputes"],
   },
   {
     id: "p4",
-    name: "Mandates & Subscriptions",
-    shortLabel: "Mandates",
-    tagline: "Automate UPI AutoPay and e-NACH mandates, recurring billing, and dunning.",
+    name: "AutoPay & Billing",
+    shortLabel: "AutoPay & Billing",
+    tagline:
+      "For subscription businesses: set up mandates, bill every month and recover failed payments.",
     route: "/p4/",
     accent: "#d97706",
     accentSoft: "#fffbeb",
     iconSvg:
       '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
-    highlights: ["UPI AutoPay & e-NACH", "Recurring Billing", "Smart Retries"],
+    highlights: ["Mandates", "Subscriptions", "Failed payments"],
   },
 ];
 
@@ -110,7 +113,7 @@ export function renderPortalShellHtml(options?: {
       <p class="tagline">${escapeHtml(app.tagline)}</p>
       <div class="tag-row">${tags}</div>
       <div class="card-actions">
-        <button type="button" class="btn-launch" onclick="event.stopPropagation();selectApp('${app.id}')">Open Workspace <span aria-hidden="true">&rarr;</span></button>
+        <button type="button" class="btn-launch" onclick="event.stopPropagation();selectApp('${app.id}')">Open</button>
         <a class="btn-ext" href="${app.route}" target="_blank" rel="noopener" title="Open in new tab" aria-label="Open ${escapeHtml(app.name)} in new tab" onclick="event.stopPropagation()">&#8599;</a>
       </div>
     </article>`;
@@ -253,7 +256,7 @@ export function renderPortalShellHtml(options?: {
             <span id="globalStatusText">Payments Suite</span>
           </div>
           <h1>Choose a workspace</h1>
-          <p>Switch seamlessly between payment clearing, merchant checkout, consumer risk, and recurring mandates.</p>
+          <p>Four connected apps that show how money moves in India, from a customer's UPI payment to the banks settling up. Everything runs in test mode, so no real money moves.</p>
         </div>
         <div class="ws-grid">${cardsHtml}</div>
       </div>

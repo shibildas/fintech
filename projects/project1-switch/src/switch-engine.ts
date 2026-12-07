@@ -129,6 +129,23 @@ export class CentralSwitch {
     this.maxCreditRetries = config?.maxCreditRetries ?? 3;
     this.activeCycleId = config?.activeCycleId ?? "CYC-2026-11-07";
     this.initSchema();
+    this.resumeStanSequence();
+  }
+
+  /**
+   * Continues the switch STAN sequence after a restart against a persistent database, so
+   * freshly minted RRNs never collide with stored ones (the RRN column is UNIQUE). The
+   * sequence is read from the RRN's last six digits: the `stan` column holds the PSP's STAN.
+   */
+  private resumeStanSequence(): void {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(CAST(SUBSTR(rrn, 7, 6) AS INTEGER)) AS max_stan FROM switch_transactions
+          WHERE LENGTH(rrn) = 12`
+      )
+      .get() as { max_stan: number | string | null } | undefined;
+    const maxStan = Number(row?.max_stan ?? 0);
+    if (Number.isFinite(maxStan) && maxStan > this.stanSequence) this.stanSequence = maxStan;
   }
 
   private initSchema(): void {
