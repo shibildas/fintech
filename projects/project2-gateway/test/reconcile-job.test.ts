@@ -6,7 +6,9 @@ import { createPersistentGatewayContext } from "../src/gateway-context.ts";
 import { GatewayHttpServer } from "../src/gateway-server.ts";
 import {
   DEFAULT_RECONCILE_INTERVAL_MS,
+  MAX_RECONCILE_BACKOFF_MS,
   PendingPaymentReconcileJob,
+  reconcileBackoffMs,
   reconcileIntervalFromEnv,
 } from "../src/reconcile-job.ts";
 import type { PaymentGatewayEngine } from "../src/gateway-engine.ts";
@@ -204,5 +206,41 @@ describe("Gateway reconcile job — unknown-outcome payments settle on a schedul
     } finally {
       await close(server);
     }
+  });
+
+  it("backs off exponentially with jitter, capped", () => {
+    const lo = () => 0;
+    const hi = () => 0.999999;
+    // failures=1,2,3 -> base*2^n, jittered to 50-100%
+    assert.equal(reconcileBackoffMs(1, 1000, 60_000, hi), 1999);
+    assert.equal(reconcileBackoffMs(1, 1000, 60_000, lo), 1000);
+    assert.equal(reconcileBackoffMs(3, 1000, 60_000, lo), 4000);
+    assert.equal(reconcileBackoffMs(30, 1000, 60_000, hi), 59999);
+    assert.equal(reconcileBackoffMs(30, 1000, 60_000, lo), 30_000);
+    assert.ok(MAX_RECONCILE_BACKOFF_MS >= 60_000);
+  });
+
+  it("re-checks an unreachable payment less and less often; a manual sweep ignores backoff", async () => {
+    const { ctx, paymentId } = await pendingPayment("backoff");
+    const job = new PendingPaymentReconcileJob({
+      gateway: ctx.gateway,
+      intervalMs: 1000,
+      log: () => undefined,
+      random: () => 0, // delay = 50% of exponential: 2s, 4s, 8s...
+    });
+    const t0 = Date.now();
+    const at = (ms: number) => new Date(t0 + ms);
+
+    assert.equal((await job.runOnce(at(0)))?.checked, 1); // fail 1 -> next at +1000*2^1*0.5=1000
+    assert.equal((await job.runOnce(at(500)))?.checked, 0); // backing off
+    assert.equal((await job.runOnce(at(1000)))?.checked, 1); // fail 2 -> next at +2000
+    assert.equal((await job.runOnce(at(2500)))?.checked, 0);
+    assert.equal((await job.runOnce(at(3000)))?.checked, 1); // fail 3 -> next at +4000
+    assert.equal((await job.runOnce(at(5000)))?.checked, 0);
+    assert.equal((await job.sweepNow(at(5000)))?.checked, 1); // operator override
+
+    ctx.acqAlpha.setChaos({ statusCheckDown: false, authorizeThenTimeout: false });
+    assert.deepEqual(await job.sweepNow(at(5001)), { checked: 1, settled: 1 });
+    assert.equal(ctx.gateway.getPayment(paymentId)?.state, "CAPTURED");
   });
 });
