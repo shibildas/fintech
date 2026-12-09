@@ -9,6 +9,7 @@ import {
   createSeededGatewayTopology,
   DemoStoreWebhookReceiver,
   runPciGrepTest,
+  captureProcessOutput,
 } from "../src/index.ts";
 
 describe("Project 2 — Merchant Payment Gateway, Smart Routing & Webhook Engine (Days 8-14)", () => {
@@ -212,6 +213,7 @@ describe("Project 2 — Merchant Payment Gateway, Smart Routing & Webhook Engine
 
     const rawPansUsed: string[] = [];
     let savedToken = "";
+    const output = captureProcessOutput();
 
     for (let i = 0; i < 100; i++) {
       const { order } = await gateway.createOrder({
@@ -265,6 +267,7 @@ describe("Project 2 — Merchant Payment Gateway, Smart Routing & Webhook Engine
       vaultDb: gateway.vault.vaultDb,
       structuredLogs: gateway.structuredLogs,
       rawPansUsed,
+      processOutput: output.stop(),
     });
     assert.equal(grepAudit.passed, true);
     assert.equal(grepAudit.leaksFound.length, 0);

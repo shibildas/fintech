@@ -1,18 +1,22 @@
 import crypto from "node:crypto";
 import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { RoutingPrefixTrie } from "../../../packages/core/src/index.ts";
+import { LEGACY_KEY_ID, VaultKeyring } from "./vault-keyring.ts";
+import { rewrapToActiveKey, vaultKeyUsage, type VaultKeyUsage } from "./vault-key-rotation.ts";
+
+export { runPciGrepTest } from "./pci-grep.ts";
+export type { VaultKeyUsage } from "./vault-key-rotation.ts";
 
 /**
  * Project 2 — Isolated PCI Token Vault Service (Requirements 15, 16, 17, 18 & NFR 4, Pages 14 & 17)
  *
  * Strict PCI-DSS Isolation Boundary:
  * - Runs on its own dedicated database (`vaultDb`), completely separate from the Gateway database.
- * - Encrypts card numbers (PANs) at rest using AES-256-GCM with a key kept in runtime configuration,
- *   never stored in any database table.
+ * - Encrypts card numbers (PANs) at rest using AES-256-GCM via a `VaultKeyring` kept in runtime
+ *   configuration, never stored in any database table. Each row records the `key_id` that sealed it.
  * - Exposes ONLY `tokenize`, `detokenize` (callable ONLY with the internal Acquirer Adapter credential
- *   AND matching `merchantId`), and `deleteToken`.
- * - Includes the automated "Grep Test" verifier (Req 18 & Acceptance Test 6) that scans all Gateway DB tables
- *   and structured logs after 100 card payments to prove zero raw PANs exist outside the vault.
+ *   AND matching `merchantId`), and `deleteToken`, plus key-rotation helpers.
+ * - The "Grep Test" verifier (Req 18 & Acceptance Test 6) lives in `pci-grep.ts`.
  */
 
 export type CardNetwork = "VISA" | "MASTERCARD" | "RUPAY" | "AMEX" | "UNKNOWN";
@@ -30,14 +34,15 @@ export interface PublicTokenMetadata {
 }
 
 export interface VaultConfig {
-  encryptionKeyHex?: string; // 32-byte hex key (64 hex chars) kept in config, not DB
+  keyring?: VaultKeyring; // Preferred: multi-key ring with an active key id
+  encryptionKeyHex?: string; // Single 32-byte hex key, treated as key id `k0`
   adapterCredential?: string; // Internal credential required to call detokenize()
   dbPath?: string;
 }
 
 export class TokenVaultService {
   public readonly vaultDb: PostgresDatabaseSync;
-  private readonly encryptionKey: Buffer;
+  public readonly keyring: VaultKeyring;
   private readonly adapterCredential: string;
   private readonly binTrie = new RoutingPrefixTrie<{
     network: CardNetwork;
@@ -47,13 +52,7 @@ export class TokenVaultService {
   constructor(config?: VaultConfig) {
     // PCI isolation: the vault can live on its own PostgreSQL (VAULT_DATABASE_URL).
     this.vaultDb = openDatabase(config?.dbPath ?? ":memory:", { role: "vault" });
-    const hexKey =
-      config?.encryptionKeyHex ??
-      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    this.encryptionKey = Buffer.from(hexKey, "hex");
-    if (this.encryptionKey.length !== 32) {
-      throw new Error("Vault AES-256-GCM encryption key must be 32 bytes (64 hex chars)");
-    }
+    this.keyring = config?.keyring ?? VaultKeyring.single(config?.encryptionKeyHex);
     this.adapterCredential = config?.adapterCredential ?? "INTERNAL_ACQUIRER_ADAPTER_SECRET_KEY";
     this.initSchema();
     this.seedBinTable();
@@ -66,6 +65,7 @@ export class TokenVaultService {
         encrypted_card_hex TEXT NOT NULL,
         iv_hex TEXT NOT NULL,
         auth_tag_hex TEXT NOT NULL,
+        key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}',
         network TEXT NOT NULL,
         issuer_bank TEXT NOT NULL,
         bin6 TEXT NOT NULL,
@@ -79,6 +79,19 @@ export class TokenVaultService {
       CREATE INDEX IF NOT EXISTS idx_vault_merchant_customer
         ON vault_tokens(merchant_id, customer_reference);
     `);
+    // Rows written before key ids existed were all sealed with the single config key (`k0`).
+    const hasKeyId = this.vaultDb
+      .prepare(
+        `SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'vault_tokens' AND column_name = 'key_id'`
+      )
+      .get();
+    if (!hasKeyId) {
+      this.vaultDb.exec(
+        `ALTER TABLE vault_tokens ADD COLUMN key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}'`
+      );
+    }
+    this.vaultDb.exec(`CREATE INDEX IF NOT EXISTS idx_vault_key_id ON vault_tokens(key_id)`);
   }
 
   private seedBinTable(): void {
@@ -119,28 +132,24 @@ export class TokenVaultService {
     const bin6 = cleanPan.slice(0, 6);
     const lastFour = cleanPan.slice(-4);
 
-    // Encrypt PAN at rest using AES-256-GCM
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", this.encryptionKey, iv);
-    const encrypted = Buffer.concat([cipher.update(cleanPan, "utf8"), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-
+    const sealed = this.keyring.seal(cleanPan);
     const token = `tok_${crypto.randomBytes(12).toString("hex")}`;
     const nowIso = (params.now ?? new Date()).toISOString();
 
     this.vaultDb
       .prepare(
         `INSERT INTO vault_tokens (
-          token, encrypted_card_hex, iv_hex, auth_tag_hex,
+          token, encrypted_card_hex, iv_hex, auth_tag_hex, key_id,
           network, issuer_bank, bin6, last_four, expiry,
           merchant_id, customer_reference, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         token,
-        encrypted.toString("hex"),
-        iv.toString("hex"),
-        authTag.toString("hex"),
+        sealed.ciphertextHex,
+        sealed.ivHex,
+        sealed.authTagHex,
+        sealed.keyId,
         network,
         issuerBank,
         bin6,
@@ -188,13 +197,18 @@ export class TokenVaultService {
     }
 
     const row = this.vaultDb
-      .prepare(`SELECT * FROM vault_tokens WHERE token = ?`)
+      .prepare(
+        `SELECT token, encrypted_card_hex, iv_hex, auth_tag_hex, key_id, network, issuer_bank,
+                bin6, last_four, expiry, merchant_id
+         FROM vault_tokens WHERE token = ?`
+      )
       .get(params.token) as
       | {
           token: string;
           encrypted_card_hex: string;
           iv_hex: string;
           auth_tag_hex: string;
+          key_id: string;
           network: CardNetwork;
           issuer_bank: string;
           bin6: string;
@@ -220,16 +234,12 @@ export class TokenVaultService {
       );
     }
 
-    const decipher = crypto.createDecipheriv(
-      "aes-256-gcm",
-      this.encryptionKey,
-      Buffer.from(row.iv_hex, "hex")
-    );
-    decipher.setAuthTag(Buffer.from(row.auth_tag_hex, "hex"));
-    const decryptedPan = Buffer.concat([
-      decipher.update(Buffer.from(row.encrypted_card_hex, "hex")),
-      decipher.final(),
-    ]).toString("utf8");
+    const decryptedPan = this.keyring.open({
+      keyId: row.key_id,
+      ivHex: row.iv_hex,
+      ciphertextHex: row.encrypted_card_hex,
+      authTagHex: row.auth_tag_hex,
+    });
 
     return {
       cardNumber: decryptedPan,
@@ -288,60 +298,18 @@ export class TokenVaultService {
       .run(token, merchantId);
     return res.changes > 0;
   }
-}
 
-/**
- * Requirement 18 & Acceptance Test 6 ("The Grep Test"):
- * Scans every table and row in the Gateway PostgreSQL schema AND all structured logs
- * to verify that NONE of the full card numbers (`rawPans`) appear anywhere outside the vault,
- * and even inside the vault DB, no raw unencrypted PAN appears in plaintext!
- */
-export function runPciGrepTest(params: {
-  gatewayDb: PostgresDatabaseSync;
-  vaultDb: PostgresDatabaseSync;
-  structuredLogs: unknown[];
-  rawPansUsed: string[];
-}): { passed: boolean; leaksFound: string[] } {
-  const leaksFound: string[] = [];
-  const cleanPans = params.rawPansUsed.map((p) => p.replace(/[\s-]/g, ""));
-
-  // 1. Grep all non-vault tables in gatewayDb
-  const gatewayTables = params.gatewayDb
-    .prepare(
-      `SELECT table_name AS name FROM information_schema.tables
-       WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`
-    )
-    .all() as Array<{ name: string }>;
-
-  for (const { name } of gatewayTables) {
-    const rows = params.gatewayDb.prepare(`SELECT * FROM ${name}`).all();
-    const dumped = JSON.stringify(rows);
-    for (const pan of cleanPans) {
-      if (dumped.includes(pan)) {
-        leaksFound.push(`Gateway DB table "${name}" leaked raw PAN ${pan}`);
-      }
-    }
+  /**
+   * Tokens per key id and each key's share of the NIST random-IV limit; see `vault-key-rotation.ts`.
+   */
+  public keyUsage(): VaultKeyUsage[] {
+    return vaultKeyUsage(this.vaultDb, this.keyring);
   }
 
-  // 2. Grep vaultDb to prove PANs are encrypted at rest (never stored in plaintext)
-  const vaultRows = params.vaultDb.prepare(`SELECT * FROM vault_tokens`).all();
-  const vaultDumped = JSON.stringify(vaultRows);
-  for (const pan of cleanPans) {
-    if (vaultDumped.includes(pan)) {
-      leaksFound.push(`Vault DB stored unencrypted plaintext PAN ${pan}`);
-    }
+  /**
+   * Re-seals up to `batchSize` tokens onto the active key; see `vault-key-rotation.ts`.
+   */
+  public rewrapToActiveKey(batchSize = 500): { rewrapped: number; remaining: number } {
+    return rewrapToActiveKey(this.vaultDb, this.keyring, batchSize);
   }
-
-  // 3. Grep all structured logs
-  const logsDumped = JSON.stringify(params.structuredLogs);
-  for (const pan of cleanPans) {
-    if (logsDumped.includes(pan)) {
-      leaksFound.push(`Structured logs leaked raw PAN ${pan}`);
-    }
-  }
-
-  return {
-    passed: leaksFound.length === 0,
-    leaksFound,
-  };
 }

@@ -30,6 +30,39 @@ test.describe("Fintech 4-Rail Stack — Browser E2E Smoke Suite", () => {
     await expect(page.locator("#banner")).toContainText("your order is confirmed");
   });
 
+  test("Card checkout: the PAN only ever leaves the browser in the vault tokenize call", async ({
+    page,
+  }) => {
+    const pan = "4111111111111111";
+    const panRe = /4111[\s-]?1111[\s-]?1111[\s-]?1111/;
+    const consoleLines = [];
+    const leakedRequests = [];
+    page.on("console", (msg) => consoleLines.push(msg.text()));
+    page.on("pageerror", (err) => consoleLines.push(String(err)));
+    page.on("request", (req) => {
+      const carried = `${req.url()} ${req.postData() ?? ""}`;
+      if (panRe.test(carried) && !req.url().includes("/api/vault/tokenize")) {
+        leakedRequests.push(req.url());
+      }
+    });
+
+    await page.goto("/p2/store");
+    await page.locator("button", { hasText: "Buy now" }).last().click();
+    await page.click('button[data-method="CARD"]');
+    await page.fill("#cardPan", "4111 1111 1111 1111");
+    await page.fill("#cardExp", "12/29");
+    await page.fill("#cardOtp", "123456");
+    await page.click("#payBtn");
+    await expect(page.locator("#doneTitle")).toHaveText("Payment successful");
+
+    const storage = await page.evaluate(() =>
+      JSON.stringify({ ...localStorage, ...sessionStorage, cookie: document.cookie })
+    );
+    expect(leakedRequests).toEqual([]);
+    expect(consoleLines.filter((l) => panRe.test(l))).toEqual([]);
+    expect(panRe.test(storage), `PAN ${pan} found in browser storage`).toBe(false);
+  });
+
   test("Project 3 customer app: setup, pay a UPI ID, then see AutoPay", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/p3/mobile");

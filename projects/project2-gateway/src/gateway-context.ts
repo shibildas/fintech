@@ -4,6 +4,7 @@ import { CentralSwitch, createSeededTopology } from "@fintech/project1-switch";
 import { AcquirerSimulator } from "./acquirer-simulator.ts";
 import { PaymentGatewayEngine } from "./gateway-engine.ts";
 import { TokenVaultService } from "./token-vault.ts";
+import { VaultKeyring } from "./vault-keyring.ts";
 import { DemoStoreWebhookReceiver } from "./webhook-worker.ts";
 
 /**
@@ -46,7 +47,7 @@ export function createPersistentGatewayContext(options?: {
   sw.registerPsp(p1.psps.PSP1);
   sw.registerPsp(p1.psps.PSP2);
 
-  const vault = new TokenVaultService({ dbPath: vaultDbPath });
+  const vault = new TokenVaultService({ dbPath: vaultDbPath, keyring: VaultKeyring.fromEnv() });
   const gateway = new PaymentGatewayEngine({
     gatewayDbPath: gwDbPath,
     vault,

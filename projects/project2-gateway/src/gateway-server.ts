@@ -13,7 +13,7 @@ import {
   validatePinOrOtp,
 } from "@fintech/core";
 import type { AcquirerSimulator } from "./acquirer-simulator.ts";
-import { runPciGrepTest } from "./token-vault.ts";
+import { runPciGrepTest } from "./pci-grep.ts";
 import { renderGatewayUiHtml } from "./gateway-ui.ts";
 import { renderHostedCheckoutHtml, renderDemoMerchantStoreHtml } from "./checkout-and-store-ui.ts";
 import type { GatewayHttpServerContext } from "./gateway-context.ts";
