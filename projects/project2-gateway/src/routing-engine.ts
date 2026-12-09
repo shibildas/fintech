@@ -99,6 +99,13 @@ export class AcquirerRoutingEngine {
     }
   }
 
+  /**
+   * Looks up a registered acquirer by id (used to re-check unknown outcomes).
+   */
+  public getAcquirer(acquirerId: string): AcquirerSimulator | undefined {
+    return this.acquirers.get(acquirerId);
+  }
+
   public addRoutingRule(rule: RoutingRuleConstraint): void {
     this.rules.push(rule);
     this.rules.sort((a, b) => a.priorityOrder - b.priorityOrder);

@@ -69,6 +69,11 @@ export const GATEWAY_UI_SCRIPT = String.raw`
             body = { ...body, upiPayerVpa: document.getElementById("upiVpa").value.trim(), upiRawPin: document.getElementById("upiPin").value.trim() };
           }
           const pay = await api("POST", "/api/payments", body);
+          if (pay.body?.outcomeUnknown === true) {
+            const ref = pay.body.payment?.id || pay.body.pendingPaymentId || "";
+            return { ...pay, status: 202, successText: "Waiting for the bank to confirm", details: [["Payment", ref], ["Status", "Confirming with the processor"]],
+              note: "The processor didn't answer in time. Don't charge this customer again; the result will appear under Payments once it does." };
+          }
           const p = pay.body?.payment;
           if (pay.status === 200 && p && p.state !== "CAPTURED" && p.state !== "AUTHORIZED") {
             return { ...pay, status: 402, body: { error: "The payment was declined (" + statusText(p.state) + "). Nothing was charged." } };

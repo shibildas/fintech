@@ -30,6 +30,16 @@ export interface AcquirerChaosConfig {
   technicalFailureRatePercent: number;
   forceDown: boolean;
   forceRefundFail: boolean;
+  authorizeThenTimeout?: boolean;
+  forceTimeoutWithoutAuth?: boolean;
+  statusCheckDown?: boolean; // status / void calls fail while authorize still runs
+}
+
+export interface AcquirerAuthRecord {
+  idempotency_key: string;
+  acquirer_reference: string;
+  amount_paise: number;
+  state: "AUTHORIZED" | "CAPTURED" | "VOIDED";
 }
 
 export interface AcquirerConfig {
@@ -52,6 +62,7 @@ export class AcquirerSimulator {
   public readonly config: AcquirerConfig;
   private chaos: AcquirerChaosConfig;
   private readonly expectedOtp: string;
+  private readonly authorizations = new Map<string, AcquirerAuthRecord>();
 
   constructor(config: AcquirerConfig) {
     this.config = config;
@@ -61,7 +72,53 @@ export class AcquirerSimulator {
       technicalFailureRatePercent: 0,
       forceDown: false,
       forceRefundFail: false,
+      authorizeThenTimeout: false,
+      forceTimeoutWithoutAuth: false,
+      statusCheckDown: false,
     };
+  }
+
+  /**
+   * Returns all currently active (non-voided) holds on this acquirer (for double-hold verification).
+   */
+  public listActiveHolds(): AcquirerAuthRecord[] {
+    return [...this.authorizations.values()].filter((r) => r.state !== "VOIDED");
+  }
+
+  /**
+   * Status-check endpoint (`GET /authorize/status/{idempotencyKey}`):
+   * Lets the gateway verify whether a timed-out authorization actually placed a hold.
+   */
+  public getAuthorizationStatus(idempotencyKey: string): {
+    reachable: boolean;
+    found: boolean;
+    record?: AcquirerAuthRecord;
+  } {
+    if (this.chaos.forceDown || this.chaos.statusCheckDown) {
+      return { reachable: false, found: false };
+    }
+    const rec = this.authorizations.get(idempotencyKey);
+    return { reachable: true, found: Boolean(rec), record: rec };
+  }
+
+  /**
+   * Void / cancel endpoint (`POST /authorize/void/{idempotencyKey}`):
+   * Releases an authorized hold idempotently before the gateway fails over to another acquirer.
+   */
+  public voidAuthorization(idempotencyKey: string): {
+    voided: boolean;
+    acquirer_reference?: string;
+    reason?: string;
+  } {
+    if (this.chaos.forceDown || this.chaos.statusCheckDown) {
+      return { voided: false, reason: "ACQUIRER_UNREACHABLE_FOR_VOID" };
+    }
+    const rec = this.authorizations.get(idempotencyKey);
+    if (!rec) {
+      return { voided: true, reason: "NO_HOLD_PRESENT" };
+    }
+    rec.state = "VOIDED";
+    return { voided: true, acquirer_reference: rec.acquirer_reference };
   }
 
   public setChaos(update: Partial<AcquirerChaosConfig>): AcquirerChaosConfig {
@@ -96,6 +153,7 @@ export class AcquirerSimulator {
     method: PaymentMethod;
     amountPaise: number;
     otp?: string;
+    idempotencyKey?: string;
     simulateBusinessDecline?: "INSUFFICIENT_FUNDS" | "DO_NOT_HONOUR";
   }): Promise<AcquirerAuthorizeResult> {
     const startMs = performance.now();
@@ -103,6 +161,18 @@ export class AcquirerSimulator {
       await new Promise((resolve) => setTimeout(resolve, this.chaos.latencyMs));
     }
     const measuredLatency = Math.max(this.chaos.latencyMs, Math.round(performance.now() - startMs));
+
+    const idemKey = params.idempotencyKey ?? `auto_${crypto.randomUUID().slice(0, 12)}`;
+    const existing = this.authorizations.get(idemKey);
+    if (existing && existing.state === "AUTHORIZED") {
+      return {
+        acquirer_id: this.config.acquirerId,
+        acquirer_reference: existing.acquirer_reference,
+        category: "SUCCESS",
+        response_code: "00_APPROVED",
+        latency_ms: measuredLatency,
+      };
+    }
 
     const acqRef = `${this.config.acquirerId}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -113,6 +183,33 @@ export class AcquirerSimulator {
         acquirer_reference: acqRef,
         category: "TECHNICAL_FAILURE",
         response_code: "91_ACQUIRER_DOWN",
+        latency_ms: measuredLatency,
+      };
+    }
+
+    if (this.chaos.forceTimeoutWithoutAuth) {
+      return {
+        acquirer_id: this.config.acquirerId,
+        acquirer_reference: acqRef,
+        category: "TECHNICAL_FAILURE",
+        response_code: "68_TIMEOUT",
+        latency_ms: measuredLatency,
+      };
+    }
+
+    if (this.chaos.authorizeThenTimeout) {
+      // Simulates the worst-case timeout: acquirer places the hold, then socket drops before response.
+      this.authorizations.set(idemKey, {
+        idempotency_key: idemKey,
+        acquirer_reference: acqRef,
+        amount_paise: params.amountPaise,
+        state: "AUTHORIZED",
+      });
+      return {
+        acquirer_id: this.config.acquirerId,
+        acquirer_reference: acqRef,
+        category: "TECHNICAL_FAILURE",
+        response_code: "68_TIMEOUT",
         latency_ms: measuredLatency,
       };
     }
@@ -160,6 +257,13 @@ export class AcquirerSimulator {
       };
     }
 
+    this.authorizations.set(idemKey, {
+      idempotency_key: idemKey,
+      acquirer_reference: acqRef,
+      amount_paise: params.amountPaise,
+      state: "AUTHORIZED",
+    });
+
     return {
       acquirer_id: this.config.acquirerId,
       acquirer_reference: acqRef,
@@ -178,6 +282,11 @@ export class AcquirerSimulator {
   }> {
     if (this.chaos.forceDown) {
       return { acquirer_reference: acquirerReference, status: "FAILED" };
+    }
+    for (const rec of this.authorizations.values()) {
+      if (rec.acquirer_reference === acquirerReference && rec.state === "AUTHORIZED") {
+        rec.state = "CAPTURED";
+      }
     }
     return { acquirer_reference: acquirerReference, status: "CAPTURED" };
   }
