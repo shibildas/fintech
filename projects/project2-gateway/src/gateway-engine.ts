@@ -1940,9 +1940,16 @@ export class PaymentGatewayEngine {
 
   /**
    * Sweeps every payment with an unknown outcome through `reconcileUnknownPayment`; meant for
-   * a periodic job or an ops action.
+   * a periodic job or an ops action. `options.skip` leaves a payment out of this sweep (not
+   * counted as checked); `options.onChecked` reports each checked payment and whether it settled.
    */
-  public async reconcilePendingPayments(now = new Date()): Promise<{
+  public async reconcilePendingPayments(
+    now = new Date(),
+    options?: {
+      skip?: (paymentId: string) => boolean;
+      onChecked?: (paymentId: string, settled: boolean) => void;
+    }
+  ): Promise<{
     checked: number;
     settled: number;
   }> {
@@ -1953,9 +1960,12 @@ export class PaymentGatewayEngine {
     let settled = 0;
     for (const { id } of rows) {
       if (!this.isOutcomeUnknown(this.getPayment(id)!)) continue;
+      if (options?.skip?.(id)) continue;
       checked++;
       const after = await this.reconcileUnknownPayment(id, now);
-      if (after.state !== "ATTEMPTED") settled++;
+      const done = after.state !== "ATTEMPTED";
+      if (done) settled++;
+      options?.onChecked?.(id, done);
     }
     return { checked, settled };
   }
