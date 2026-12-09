@@ -857,10 +857,12 @@ export class PaymentGatewayEngine {
 
       for (let idx = 0; idx < maxAttemptsInSession; idx++) {
         const candidate = candidates[idx];
+        const attemptIdemKey = `${paymentId}:att:${idx + 1}`;
         const authRes = await candidate.acquirer.authorize({
           method: params.method,
           amountPaise: order.amount_paise,
           otp: params.cardOtp,
+          idempotencyKey: attemptIdemKey,
           simulateBusinessDecline: params.simulateBusinessDecline,
         });
 
@@ -900,7 +902,38 @@ export class PaymentGatewayEngine {
         if (authRes.category === "BUSINESS_DECLINE") {
           break;
         }
-        // Otherwise category === 'TECHNICAL_FAILURE' -> loop continues once to failover acquirer!
+
+        // Unknown-outcome timeout guard: NEVER blindly fail over to Acquirer B on 68_TIMEOUT!
+        // Acquirer B has never seen A's idempotency key, so failing over while A holds a card auth
+        // causes two holds / double charge. Check status and cancel at A before failing over.
+        if (authRes.response_code === "68_TIMEOUT") {
+          const status = candidate.acquirer.getAuthorizationStatus(attemptIdemKey);
+          if (!status.reachable) {
+            this.logGatewayEvent("TIMEOUT_FAILOVER_ABORTED_UNREACHABLE", {
+              payment_id: paymentId,
+              acquirer_id: candidate.acquirer.config.acquirerId,
+              attempt_idempotency_key: attemptIdemKey,
+            });
+            break;
+          }
+          if (status.found && status.record?.state === "AUTHORIZED") {
+            const cancelRes = candidate.acquirer.voidAuthorization(attemptIdemKey);
+            if (!cancelRes.voided) {
+              this.logGatewayEvent("TIMEOUT_FAILOVER_ABORTED_VOID_FAILED", {
+                payment_id: paymentId,
+                acquirer_id: candidate.acquirer.config.acquirerId,
+                attempt_idempotency_key: attemptIdemKey,
+              });
+              break;
+            }
+            this.logGatewayEvent("TIMEOUT_HOLD_VOIDED_BEFORE_FAILOVER", {
+              payment_id: paymentId,
+              acquirer_id: candidate.acquirer.config.acquirerId,
+              voided_ref: cancelRes.acquirer_reference ?? null,
+            });
+          }
+        }
+        // Otherwise definite technical failure (91/96) or verified-clean timeout -> fail over once!
       }
     }
 
