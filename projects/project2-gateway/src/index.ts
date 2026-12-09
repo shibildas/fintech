@@ -3,6 +3,8 @@ import { AcquirerSimulator } from "./acquirer-simulator.ts";
 import { PaymentGatewayEngine } from "./gateway-engine.ts";
 
 export * from "./token-vault.ts";
+export * from "./vault-keyring.ts";
+export { captureProcessOutput, panPattern } from "./pci-grep.ts";
 export * from "./acquirer-simulator.ts";
 export * from "./routing-engine.ts";
 export * from "./webhook-worker.ts";
