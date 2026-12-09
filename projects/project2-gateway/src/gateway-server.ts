@@ -18,6 +18,7 @@ import { renderGatewayUiHtml } from "./gateway-ui.ts";
 import { renderHostedCheckoutHtml, renderDemoMerchantStoreHtml } from "./checkout-and-store-ui.ts";
 import type { GatewayHttpServerContext } from "./gateway-context.ts";
 import { handleStorefrontRoute } from "./storefront-routes.ts";
+import { PendingPaymentReconcileJob } from "./reconcile-job.ts";
 
 export {
   createPersistentGatewayContext,
@@ -43,9 +44,15 @@ export function pendingPaymentFields(err: unknown): {
 export class GatewayHttpServer {
   public readonly ctx: GatewayHttpServerContext;
   public readonly metrics = new ServiceMetricsCollector("project2-gateway");
+  /** Sweeps unknown-outcome card payments; runs while a server from this instance listens. */
+  public readonly reconcileJob: PendingPaymentReconcileJob;
 
-  constructor(ctx: GatewayHttpServerContext) {
+  constructor(ctx: GatewayHttpServerContext, options?: { reconcileIntervalMs?: number }) {
     this.ctx = ctx;
+    this.reconcileJob = new PendingPaymentReconcileJob({
+      gateway: ctx.gateway,
+      intervalMs: options?.reconcileIntervalMs,
+    });
   }
 
   private authenticate(req: http.IncomingMessage, rawBody: string) {
@@ -114,6 +121,13 @@ export class GatewayHttpServer {
   }
 
   public createHttpServer(): http.Server {
+    const server = this.buildHttpServer();
+    server.on("listening", () => this.reconcileJob.start());
+    server.on("close", () => this.reconcileJob.stop());
+    return server;
+  }
+
+  private buildHttpServer(): http.Server {
     return http.createServer(async (req, res) => {
       const startMs = performance.now();
       const method = (req.method ?? "GET").toUpperCase();
@@ -475,6 +489,22 @@ export class GatewayHttpServer {
             await this.ctx.gateway.webhooks.resendDelivery(delId),
             origin
           );
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/payments/reconcile") {
+          if (auth.mode !== "LIVE" || auth.uiRole !== "admin") {
+            throw Object.assign(
+              new Error("Forbidden (HTTP 403): Admin role required to reconcile payments"),
+              { statusCode: 403 }
+            );
+          }
+          const result = await this.reconcileJob.sweepNow();
+          if (!result) {
+            writeJsonResponse(res, 500, { error: "Reconcile sweep failed; see logs" }, origin);
+            return;
+          }
+          writeJsonResponse(res, 200, result, origin);
           return;
         }
 

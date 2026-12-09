@@ -15,5 +15,8 @@ services:
       # Optional: separate PostgreSQL for the PCI card vault.
       - key: VAULT_DATABASE_URL
         sync: false
+      # How often the gateway re-checks card payments whose acquirer outcome is unknown (0 disables).
+      - key: GATEWAY_RECONCILE_INTERVAL_MS
+        value: "60000"
       - key: ENABLE_GEMINI_COPILOT
         value: "false"
