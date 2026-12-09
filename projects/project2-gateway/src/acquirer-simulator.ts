@@ -32,6 +32,7 @@ export interface AcquirerChaosConfig {
   forceRefundFail: boolean;
   authorizeThenTimeout?: boolean;
   forceTimeoutWithoutAuth?: boolean;
+  statusCheckDown?: boolean; // status / void calls fail while authorize still runs
 }
 
 export interface AcquirerAuthRecord {
@@ -73,6 +74,7 @@ export class AcquirerSimulator {
       forceRefundFail: false,
       authorizeThenTimeout: false,
       forceTimeoutWithoutAuth: false,
+      statusCheckDown: false,
     };
   }
 
@@ -92,7 +94,7 @@ export class AcquirerSimulator {
     found: boolean;
     record?: AcquirerAuthRecord;
   } {
-    if (this.chaos.forceDown) {
+    if (this.chaos.forceDown || this.chaos.statusCheckDown) {
       return { reachable: false, found: false };
     }
     const rec = this.authorizations.get(idempotencyKey);
@@ -108,7 +110,7 @@ export class AcquirerSimulator {
     acquirer_reference?: string;
     reason?: string;
   } {
-    if (this.chaos.forceDown) {
+    if (this.chaos.forceDown || this.chaos.statusCheckDown) {
       return { voided: false, reason: "ACQUIRER_UNREACHABLE_FOR_VOID" };
     }
     const rec = this.authorizations.get(idempotencyKey);
@@ -280,6 +282,11 @@ export class AcquirerSimulator {
   }> {
     if (this.chaos.forceDown) {
       return { acquirer_reference: acquirerReference, status: "FAILED" };
+    }
+    for (const rec of this.authorizations.values()) {
+      if (rec.acquirer_reference === acquirerReference && rec.state === "AUTHORIZED") {
+        rec.state = "CAPTURED";
+      }
     }
     return { acquirer_reference: acquirerReference, status: "CAPTURED" };
   }

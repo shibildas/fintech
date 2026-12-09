@@ -100,7 +100,11 @@ export async function handleStorefrontRoute(
     writeJsonResponse(
       res,
       200,
-      { payment: out.payment, declineCode: lastAttempt?.acquirer_response_code ?? null },
+      {
+        payment: out.payment,
+        declineCode: lastAttempt?.acquirer_response_code ?? null,
+        outcomeUnknown: out.outcomeUnknown === true,
+      },
       origin
     );
     return true;

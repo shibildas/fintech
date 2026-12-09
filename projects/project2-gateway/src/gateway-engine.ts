@@ -18,6 +18,12 @@ import {
 } from "../../../packages/core/src/index.ts";
 import type { CentralSwitch, PspSimulator } from "../../project1-switch/src/index.ts";
 import { TokenVaultService } from "./token-vault.ts";
+import {
+  attemptIdempotencyKey,
+  isAmbiguousOutcome,
+  resolveUnknownOutcome,
+  type ResolvedOutcome,
+} from "./unknown-outcome.ts";
 import { AcquirerSimulator, type PaymentMethod } from "./acquirer-simulator.ts";
 import { AcquirerRoutingEngine } from "./routing-engine.ts";
 import { WebhookDeliveryWorker } from "./webhook-worker.ts";
@@ -184,6 +190,7 @@ export class PaymentGatewayEngine {
   private readonly merchantUpiVpa: string;
 
   public readonly structuredLogs: Array<Record<string, unknown>> = [];
+  private readonly inFlightPayments = new Set<string>();
   public readonly duplicatePaymentAlerts: Array<{
     order_id: string;
     duplicate_payment_id: string;
@@ -703,6 +710,9 @@ export class PaymentGatewayEngine {
    *   `AcquirerRoutingEngine`, retries ONCE on the next acquirer on `TECHNICAL_FAILURE`, and NEVER
    *   retries on `BUSINESS_DECLINE`.
    * - For `UPI`, routes the payment through Project 1's `CentralSwitch`!
+   * - A timeout / HTTP 500 is an unknown outcome: the acquirer is asked what happened before any
+   *   failover (see `unknown-outcome.ts`). If it can't be reached, the payment stays `ATTEMPTED`
+   *   with `outcomeUnknown: true`, and further payments on the order wait for reconciliation.
    * - Returns signed merchant return URL parameters (Req 9) and triggers signed webhooks (`payment.authorized`, `payment.captured`, or `payment.failed`).
    */
   public async payOrder(params: {
@@ -720,6 +730,7 @@ export class PaymentGatewayEngine {
     attempts: PaymentAttemptRecord[];
     signedReturnUrl: string;
     autoRefundedDuplicate?: RefundRecord;
+    outcomeUnknown?: boolean;
   }> {
     const now = params.now ?? new Date();
     const nowIso = now.toISOString();
@@ -742,6 +753,35 @@ export class PaymentGatewayEngine {
     }
 
     const merchant = this.getMerchant(order.merchant_id)!;
+
+    // An earlier payment on this order may have an unknown outcome (money possibly held).
+    // Settle it first; never start a second charge while the first one is unresolved.
+    const pendingId = this.findPendingPaymentId(order.id);
+    if (pendingId) {
+      const settled = await this.reconcileUnknownPayment(pendingId, now);
+      if (settled.state === "ATTEMPTED") {
+        throw Object.assign(
+          new Error(
+            "An earlier payment for this order is still being confirmed with the bank. Don't pay again; check back in a few minutes."
+          ),
+          { statusCode: 409, outcomeUnknown: true, pendingPaymentId: settled.id }
+        );
+      }
+      if (settled.state !== "FAILED") {
+        return {
+          payment: settled,
+          attempts: this.listPaymentAttempts(settled.id),
+          signedReturnUrl: this.buildSignedReturnUrl(
+            merchant,
+            order.id,
+            settled.id,
+            settled.state,
+            nowIso
+          ),
+        };
+      }
+    }
+
     const paymentId = `pay_${crypto.randomUUID().slice(0, 10)}`;
 
     this.gatewayDb
@@ -768,6 +808,7 @@ export class PaymentGatewayEngine {
     let succeededAcquirerId: string | null = null;
     let succeededAcquirerRef: string | null = null;
     let upiSwitchRrn: string | null = null;
+    let outcomeUnknown = false;
 
     if (params.method === "UPI" && this.upiSwitch && this.upiPsp) {
       // Acceptance Test 2: UPI payment routed through the Project 1 Switch!
@@ -857,14 +898,20 @@ export class PaymentGatewayEngine {
 
       for (let idx = 0; idx < maxAttemptsInSession; idx++) {
         const candidate = candidates[idx];
-        const attemptIdemKey = `${paymentId}:att:${idx + 1}`;
-        const authRes = await candidate.acquirer.authorize({
-          method: params.method,
-          amountPaise: order.amount_paise,
-          otp: params.cardOtp,
-          idempotencyKey: attemptIdemKey,
-          simulateBusinessDecline: params.simulateBusinessDecline,
-        });
+        const attemptIdemKey = attemptIdempotencyKey(paymentId, idx + 1);
+        this.inFlightPayments.add(paymentId);
+        let authRes: Awaited<ReturnType<typeof candidate.acquirer.authorize>>;
+        try {
+          authRes = await candidate.acquirer.authorize({
+            method: params.method,
+            amountPaise: order.amount_paise,
+            otp: params.cardOtp,
+            idempotencyKey: attemptIdemKey,
+            simulateBusinessDecline: params.simulateBusinessDecline,
+          });
+        } finally {
+          this.inFlightPayments.delete(paymentId);
+        }
 
         this.routing.recordOutcome({
           acquirerId: candidate.acquirer.config.acquirerId,
@@ -874,6 +921,30 @@ export class PaymentGatewayEngine {
           isTimeout: authRes.response_code === "68_TIMEOUT",
           nowMs: now.getTime(),
         });
+
+        // Timeout / 500: ask this acquirer what happened before deciding anything else.
+        if (isAmbiguousOutcome(authRes.category, authRes.response_code)) {
+          const outcome: ResolvedOutcome = resolveUnknownOutcome(
+            candidate.acquirer,
+            attemptIdemKey
+          );
+          this.logGatewayEvent("UNKNOWN_OUTCOME_CHECKED", {
+            payment_id: paymentId,
+            acquirer_id: candidate.acquirer.config.acquirerId,
+            response_code: authRes.response_code,
+            outcome: outcome.kind,
+          });
+          if (outcome.kind === "APPROVED") {
+            authRes = {
+              ...authRes,
+              category: "SUCCESS",
+              response_code: "00_APPROVED",
+              acquirer_reference: outcome.acquirerReference,
+            };
+          } else if (outcome.kind === "UNREACHABLE") {
+            outcomeUnknown = true;
+          }
+        }
 
         const attempt: PaymentAttemptRecord = {
           id: `att_${crypto.randomUUID().slice(0, 10)}`,
@@ -903,38 +974,12 @@ export class PaymentGatewayEngine {
           break;
         }
 
-        // Unknown-outcome timeout guard: NEVER blindly fail over to Acquirer B on 68_TIMEOUT!
-        // Acquirer B has never seen A's idempotency key, so failing over while A holds a card auth
-        // causes two holds / double charge. Check status and cancel at A before failing over.
-        if (authRes.response_code === "68_TIMEOUT") {
-          const status = candidate.acquirer.getAuthorizationStatus(attemptIdemKey);
-          if (!status.reachable) {
-            this.logGatewayEvent("TIMEOUT_FAILOVER_ABORTED_UNREACHABLE", {
-              payment_id: paymentId,
-              acquirer_id: candidate.acquirer.config.acquirerId,
-              attempt_idempotency_key: attemptIdemKey,
-            });
-            break;
-          }
-          if (status.found && status.record?.state === "AUTHORIZED") {
-            const cancelRes = candidate.acquirer.voidAuthorization(attemptIdemKey);
-            if (!cancelRes.voided) {
-              this.logGatewayEvent("TIMEOUT_FAILOVER_ABORTED_VOID_FAILED", {
-                payment_id: paymentId,
-                acquirer_id: candidate.acquirer.config.acquirerId,
-                attempt_idempotency_key: attemptIdemKey,
-              });
-              break;
-            }
-            this.logGatewayEvent("TIMEOUT_HOLD_VOIDED_BEFORE_FAILOVER", {
-              payment_id: paymentId,
-              acquirer_id: candidate.acquirer.config.acquirerId,
-              voided_ref: cancelRes.acquirer_reference ?? null,
-            });
-          }
+        if (outcomeUnknown) {
+          break;
         }
-        // Otherwise definite technical failure (91/96) or verified-clean timeout -> fail over once!
+        // Definite technical failure (91), or a timeout the acquirer confirmed it never charged.
       }
+      this.inFlightPayments.delete(paymentId);
     }
 
     this.logGatewayEvent("PAYMENT_ATTEMPT_COMPLETED", {
@@ -945,16 +990,24 @@ export class PaymentGatewayEngine {
       attempts_count: recordedAttempts.length,
     });
 
-    if (!succeededAcquirerId || !succeededAcquirerRef) {
-      this.transitionPaymentState(paymentId, "FAILED", nowIso);
-      const failedPayment = this.getPayment(paymentId)!;
-      await this.webhooks.publishEvent({
-        merchantId: order.merchant_id,
-        eventType: "payment.failed",
-        objectData: failedPayment,
-        now,
-      });
+    if (outcomeUnknown) {
+      // Money may be held at the acquirer: not a failure. Stays ATTEMPTED until reconciled.
+      return {
+        payment: this.getPayment(paymentId)!,
+        attempts: recordedAttempts,
+        signedReturnUrl: this.buildSignedReturnUrl(
+          merchant,
+          order.id,
+          paymentId,
+          "PENDING",
+          nowIso
+        ),
+        outcomeUnknown: true,
+      };
+    }
 
+    if (!succeededAcquirerId || !succeededAcquirerRef) {
+      const failedPayment = await this.finalizeFailedPayment(paymentId, order.merchant_id, now);
       return {
         payment: failedPayment,
         attempts: recordedAttempts,
@@ -962,28 +1015,14 @@ export class PaymentGatewayEngine {
       };
     }
 
-    // Update payment with winning acquirer & transition ATTEMPTED -> AUTHORIZED
-    this.gatewayDb
-      .prepare(
-        `UPDATE payments
-         SET acquirer_id = ?, acquirer_reference = ?, upi_switch_rrn = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(succeededAcquirerId, succeededAcquirerRef, upiSwitchRrn, nowIso, paymentId);
-
-    this.transitionPaymentState(paymentId, "AUTHORIZED", nowIso);
-
-    await this.webhooks.publishEvent({
-      merchantId: order.merchant_id,
-      eventType: "payment.authorized",
-      objectData: this.getPayment(paymentId)!,
+    await this.finalizeAuthorizedPayment({
+      paymentId,
+      merchant,
+      acquirerId: succeededAcquirerId,
+      acquirerReference: succeededAcquirerRef,
+      upiSwitchRrn,
       now,
     });
-
-    // Requirement 6: Auto-capture is default; manual capture stops at AUTHORIZED
-    if (merchant.capture_mode === "AUTO") {
-      await this.capturePayment({ paymentId, now });
-    }
 
     const finalPayment = this.getPayment(paymentId)!;
 
@@ -1761,6 +1800,164 @@ export class PaymentGatewayEngine {
   public getRefund(refundId: string): RefundRecord | undefined {
     return this.gatewayDb.prepare(`SELECT * FROM refunds WHERE id = ?`).get(refundId) as unknown as
       RefundRecord | undefined;
+  }
+
+  /**
+   * Records the winning acquirer, moves ATTEMPTED -> AUTHORIZED, emits `payment.authorized`,
+   * and auto-captures when the merchant is on AUTO capture (Req 6).
+   */
+  private async finalizeAuthorizedPayment(params: {
+    paymentId: string;
+    merchant: MerchantRecord;
+    acquirerId: string;
+    acquirerReference: string;
+    upiSwitchRrn: string | null;
+    now: Date;
+  }): Promise<void> {
+    const nowIso = params.now.toISOString();
+    this.gatewayDb
+      .prepare(
+        `UPDATE payments
+         SET acquirer_id = ?, acquirer_reference = ?, upi_switch_rrn = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        params.acquirerId,
+        params.acquirerReference,
+        params.upiSwitchRrn,
+        nowIso,
+        params.paymentId
+      );
+    this.transitionPaymentState(params.paymentId, "AUTHORIZED", nowIso);
+    await this.webhooks.publishEvent({
+      merchantId: params.merchant.id,
+      eventType: "payment.authorized",
+      objectData: this.getPayment(params.paymentId)!,
+      now: params.now,
+    });
+    if (params.merchant.capture_mode === "AUTO") {
+      await this.capturePayment({ paymentId: params.paymentId, now: params.now });
+    }
+  }
+
+  /**
+   * Moves ATTEMPTED -> FAILED and emits `payment.failed`.
+   */
+  private async finalizeFailedPayment(
+    paymentId: string,
+    merchantId: string,
+    now: Date
+  ): Promise<PaymentRecord> {
+    this.transitionPaymentState(paymentId, "FAILED", now.toISOString());
+    const failed = this.getPayment(paymentId)!;
+    await this.webhooks.publishEvent({
+      merchantId,
+      eventType: "payment.failed",
+      objectData: failed,
+      now,
+    });
+    return failed;
+  }
+
+  /**
+   * A payment whose outcome is unknown: still ATTEMPTED, not mid-request, and its last attempt
+   * ended in a timeout / 500 that the acquirer could not confirm.
+   */
+  private isOutcomeUnknown(payment: PaymentRecord): PaymentAttemptRecord | null {
+    if (payment.state !== "ATTEMPTED" || this.inFlightPayments.has(payment.id)) return null;
+    const last = this.listPaymentAttempts(payment.id).at(-1);
+    if (!last || !isAmbiguousOutcome("TECHNICAL_FAILURE", last.acquirer_response_code)) {
+      return null;
+    }
+    return last;
+  }
+
+  /**
+   * Re-checks the order's payment with an unknown outcome, if any, and returns it afterwards
+   * (still ATTEMPTED when the acquirer remains unreachable). Null when nothing is pending.
+   */
+  public async settlePendingPaymentForOrder(
+    orderId: string,
+    now = new Date()
+  ): Promise<PaymentRecord | null> {
+    const id = this.findPendingPaymentId(orderId);
+    return id ? this.reconcileUnknownPayment(id, now) : null;
+  }
+
+  private findPendingPaymentId(orderId: string): string | null {
+    const rows = this.gatewayDb
+      .prepare(`SELECT id FROM payments WHERE order_id = ? AND state = 'ATTEMPTED'`)
+      .all(orderId) as Array<{ id: string }>;
+    const pending = rows.find((r) => this.isOutcomeUnknown(this.getPayment(r.id)!));
+    return pending?.id ?? null;
+  }
+
+  /**
+   * Settles a payment left with an unknown outcome by asking its acquirer again:
+   * approved -> AUTHORIZED/CAPTURED (order paid), not charged -> FAILED, still unreachable ->
+   * unchanged. Returns the payment as it stands afterwards. Safe to call repeatedly.
+   */
+  public async reconcileUnknownPayment(
+    paymentId: string,
+    now = new Date()
+  ): Promise<PaymentRecord> {
+    const payment = this.getPayment(paymentId);
+    if (!payment) throw new Error(`Payment "${paymentId}" not found`);
+    const last = this.isOutcomeUnknown(payment);
+    if (!last) return payment;
+    const acquirer = this.routing.getAcquirer(last.acquirer_id);
+    if (!acquirer) return payment;
+
+    const outcome = resolveUnknownOutcome(
+      acquirer,
+      attemptIdempotencyKey(paymentId, last.attempt_number)
+    );
+    this.logGatewayEvent("UNKNOWN_OUTCOME_RECONCILED", {
+      payment_id: paymentId,
+      acquirer_id: last.acquirer_id,
+      outcome: outcome.kind,
+    });
+    if (outcome.kind === "UNREACHABLE") return payment;
+
+    if (outcome.kind === "APPROVED") {
+      this.gatewayDb
+        .prepare(
+          `UPDATE payment_attempts SET state = 'SUCCEEDED', acquirer_response_code = '00_APPROVED' WHERE id = ?`
+        )
+        .run(last.id);
+      await this.finalizeAuthorizedPayment({
+        paymentId,
+        merchant: this.getMerchant(payment.merchant_id)!,
+        acquirerId: last.acquirer_id,
+        acquirerReference: outcome.acquirerReference,
+        upiSwitchRrn: null,
+        now,
+      });
+      return this.getPayment(paymentId)!;
+    }
+    return this.finalizeFailedPayment(paymentId, payment.merchant_id, now);
+  }
+
+  /**
+   * Sweeps every payment with an unknown outcome through `reconcileUnknownPayment`; meant for
+   * a periodic job or an ops action.
+   */
+  public async reconcilePendingPayments(now = new Date()): Promise<{
+    checked: number;
+    settled: number;
+  }> {
+    const rows = this.gatewayDb
+      .prepare(`SELECT id FROM payments WHERE state = 'ATTEMPTED'`)
+      .all() as Array<{ id: string }>;
+    let checked = 0;
+    let settled = 0;
+    for (const { id } of rows) {
+      if (!this.isOutcomeUnknown(this.getPayment(id)!)) continue;
+      checked++;
+      const after = await this.reconcileUnknownPayment(id, now);
+      if (after.state !== "ATTEMPTED") settled++;
+    }
+    return { checked, settled };
   }
 
   private transitionPaymentState(

@@ -13,6 +13,7 @@ export interface HostedCheckoutViewData {
   currency: string;
   state: string;
   expiresAt: string;
+  pendingPaymentId?: string | null; // a payment still being confirmed with the bank
 }
 
 function escapeHtml(raw: string): string {
@@ -47,7 +48,7 @@ export function renderHostedCheckoutHtml(data: HostedCheckoutViewData): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pay ₹${inr} to ${safeMerchant}</title>
   <style>
-    :root { --bg:#eef1f5; --card:#ffffff; --ink:#121826; --muted:#5f6b7a; --accent:#1f5fd6; --ok:#11683f; --err:#a5221c; --border:#dfe3e9; }
+    :root { --bg:#eef1f5; --card:#ffffff; --ink:#121826; --muted:#5f6b7a; --accent:#1f5fd6; --ok:#11683f; --err:#a5221c; --warn:#8a5a00; --border:#dfe3e9; }
     * { box-sizing: border-box; }
     body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); display:flex; justify-content:center; padding:16px; min-height:100vh; }
     .shell { width:100%; max-width:420px; background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(18,24,38,.08); align-self:flex-start; }
@@ -156,6 +157,8 @@ export function renderHostedCheckoutHtml(data: HostedCheckoutViewData): string {
       el.textContent = "link expires in " + m + ":" + String(s).padStart(2, "0");
     }
     tickExpiry(); setInterval(tickExpiry, 1000);
+    const PENDING_PAYMENT_ID = ${JSON.stringify(data.pendingPaymentId ?? null).replace(/</g, "\\u003c")};
+    if (PENDING_PAYMENT_ID) showPending(PENDING_PAYMENT_ID);
 
     document.querySelectorAll(".method").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -177,6 +180,21 @@ export function renderHostedCheckoutHtml(data: HostedCheckoutViewData): string {
       return { ok: r.ok, data };
     }
     const DECLINES = { "51": "There isn't enough money in the account.", "55": "The PIN or OTP was wrong.", "05": "The bank declined the payment.", "61": "This is over the daily UPI limit for the account.", "65": "The account has reached its payment limit for today.", "91": "The bank isn't responding right now.", "96": "The bank isn't responding right now." };
+    let paymentPending = false;
+    function showPending(paymentId) {
+      paymentPending = true;
+      const btn = document.getElementById("payBtn");
+      btn.disabled = true;
+      document.getElementById("payForm").classList.add("hidden");
+      document.getElementById("doneBox").classList.remove("hidden");
+      document.getElementById("doneIcon").style.background = "var(--warn)";
+      document.getElementById("doneIcon").textContent = "…";
+      document.getElementById("doneTitle").textContent = "Confirming with your bank — don't pay again";
+      document.getElementById("doneText").textContent = "Your bank didn't reply in time, so we're checking whether this payment went through. If it didn't, any hold on your card is released.";
+      document.getElementById("doneList").innerHTML = paymentId ? "<dt>Payment reference</dt><dd>" + esc(paymentId) + "</dd>" : "";
+      document.getElementById("backLink").textContent = "Check again";
+      document.getElementById("backLink").href = location.href;
+    }
     function showDone(p, declineCode) {
       const paid = p.state === "CAPTURED" || p.state === "AUTHORIZED" || p.state === "SUCCESS";
       document.getElementById("payForm").classList.add("hidden");
@@ -216,12 +234,13 @@ export function renderHostedCheckoutHtml(data: HostedCheckoutViewData): string {
       btn.disabled = true; btn.textContent = "Processing payment…";
       try {
         const out = await postJson("/checkout/" + encodeURIComponent(ORDER_ID) + "/pay", body);
+        if (out.data.outcomeUnknown === true) return showPending(out.data.payment?.id || out.data.pendingPaymentId);
         if (!out.ok) throw new Error(out.data.error || "The payment didn't go through.");
         showDone(out.data.payment, out.data.declineCode);
       } catch (err) {
         fail((err && err.message) || "Something went wrong. You haven't been charged.");
       } finally {
-        btn.disabled = false; btn.textContent = "Pay ₹${inr}";
+        if (!paymentPending) { btn.disabled = false; btn.textContent = "Pay ₹${inr}"; }
       }
     });
   </script>

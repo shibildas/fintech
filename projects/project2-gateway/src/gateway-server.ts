@@ -25,6 +25,19 @@ export {
 } from "./gateway-context.ts";
 
 /**
+ * Surfaces `outcomeUnknown` / `pendingPaymentId` from a "still being confirmed" error so a
+ * checkout can show the pending state instead of inviting another payment.
+ */
+export function pendingPaymentFields(err: unknown): {
+  outcomeUnknown?: true;
+  pendingPaymentId?: string;
+} {
+  const e = err as { outcomeUnknown?: unknown; pendingPaymentId?: unknown } | null;
+  if (!e || e.outcomeUnknown !== true || typeof e.pendingPaymentId !== "string") return {};
+  return { outcomeUnknown: true, pendingPaymentId: e.pendingPaymentId };
+}
+
+/**
  * Slices 02 & 03 — Project 2 Live HTTP Server (:3002)
  */
 export class GatewayHttpServer {
@@ -135,16 +148,20 @@ export class GatewayHttpServer {
             return;
           }
           const merchant = this.ctx.gateway.getMerchant(order.merchant_id);
+          // Re-check any payment with an unknown outcome so the page never invites a second charge.
+          const pending = await this.ctx.gateway.settlePendingPaymentForOrder(order.id);
+          const fresh = this.ctx.gateway.getOrder(order.id) ?? order;
           writeHtmlResponse(
             res,
             200,
             renderHostedCheckoutHtml({
-              orderId: order.id,
+              orderId: fresh.id,
               merchantName: merchant?.business_name ?? "Demo Merchant",
-              amountPaise: order.amount_paise,
-              currency: order.currency,
-              state: order.state,
-              expiresAt: order.expires_at,
+              amountPaise: fresh.amount_paise,
+              currency: fresh.currency,
+              state: fresh.state,
+              expiresAt: fresh.expires_at,
+              pendingPaymentId: pending?.state === "ATTEMPTED" ? pending.id : null,
             }),
             origin
           );
@@ -328,6 +345,13 @@ export class GatewayHttpServer {
           if (json.forceDown !== undefined) patch.forceDown = Boolean(json.forceDown);
           if (json.forceRefundFail !== undefined)
             patch.forceRefundFail = Boolean(json.forceRefundFail);
+          for (const flag of [
+            "authorizeThenTimeout",
+            "forceTimeoutWithoutAuth",
+            "statusCheckDown",
+          ] as const) {
+            if (json[flag] !== undefined) patch[flag] = Boolean(json[flag]);
+          }
           if (json.technicalFailureRatePercent !== undefined) {
             const pct = Number(json.technicalFailureRatePercent);
             if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
@@ -479,6 +503,7 @@ export class GatewayHttpServer {
           mapErrorToHttpStatus(err),
           {
             error: err instanceof Error ? err.message : String(err),
+            ...pendingPaymentFields(err),
           },
           origin
         );
