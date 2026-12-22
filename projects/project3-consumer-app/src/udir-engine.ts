@@ -90,17 +90,38 @@ export interface UdirAdjustmentRequest {
   idempotencyKey: string;
 }
 
+/**
+ * Posts the refund at the customer's bank. Must throw if the bank does not confirm the credit,
+ * so a failed posting never marks the case as refunded.
+ */
 export type UdirAdjustmentExecutor = (req: UdirAdjustmentRequest) => { adjustmentRef: string };
+
+/**
+ * Looks up the original UPI payment a dispute refers to; `undefined` when no such payment exists.
+ */
+export type UdirOriginalPaymentLookup = (
+  switchRrn: string
+) => { amountPaise: number; payerVpa: string } | undefined;
+
+function httpError(statusCode: number, message: string): Error {
+  return Object.assign(new Error(message), { statusCode });
+}
 
 export class UdirDisputeEngine {
   public readonly db: PostgresDatabaseSync;
   public readonly audit: AuditLogger;
   private readonly executeAdjustment?: UdirAdjustmentExecutor;
+  private readonly lookupOriginalPayment?: UdirOriginalPaymentLookup;
 
-  constructor(options?: { dbPath?: string; executeAdjustment?: UdirAdjustmentExecutor }) {
+  constructor(options?: {
+    dbPath?: string;
+    executeAdjustment?: UdirAdjustmentExecutor;
+    lookupOriginalPayment?: UdirOriginalPaymentLookup;
+  }) {
     this.db = openDatabase(options?.dbPath ?? ":memory:");
     this.audit = new AuditLogger(this.db);
     this.executeAdjustment = options?.executeAdjustment;
+    this.lookupOriginalPayment = options?.lookupOriginalPayment;
     this.initSchema();
   }
 
@@ -132,9 +153,11 @@ export class UdirDisputeEngine {
 
   /**
    * Opens a new NPCI UDIR dispute case with reason-code-specific RBI TAT SLA.
+   * When a payment lookup is configured, the RRN must exist and the disputed amount
+   * cannot exceed the original payment; the payer becomes the case's customer.
    */
   public raiseCase(params: {
-    customerId: string;
+    customerId?: string;
     switchRrn: string;
     reasonCode: UdirReasonCode;
     amountPaise: number;
@@ -143,10 +166,27 @@ export class UdirDisputeEngine {
   }): UdirCaseRecord {
     const spec = UDIR_REASON_SPECS[params.reasonCode];
     if (!spec) {
-      throw new Error(`Unsupported NPCI UDIR reason code "${String(params.reasonCode)}"`);
+      throw httpError(400, `Unsupported NPCI UDIR reason code "${String(params.reasonCode)}"`);
     }
     if (!Number.isInteger(params.amountPaise) || params.amountPaise <= 0) {
-      throw new Error("UDIR dispute amount must be a positive integer in paise");
+      throw httpError(400, "UDIR dispute amount must be a positive integer in paise");
+    }
+    let customerId = params.customerId;
+    if (this.lookupOriginalPayment) {
+      const original = this.lookupOriginalPayment(params.switchRrn);
+      if (!original) {
+        throw httpError(404, `No UPI payment found with reference ${params.switchRrn}`);
+      }
+      if (params.amountPaise > original.amountPaise) {
+        throw httpError(
+          400,
+          `Disputed amount is more than the original payment of ₹${(original.amountPaise / 100).toFixed(2)}`
+        );
+      }
+      customerId = original.payerVpa;
+    }
+    if (!customerId) {
+      throw httpError(400, "customerId is required");
     }
 
     const now = params.now ?? new Date();
@@ -163,7 +203,7 @@ export class UdirDisputeEngine {
       )
       .run(
         caseId,
-        params.customerId,
+        customerId,
         params.switchRrn,
         params.reasonCode,
         params.amountPaise,
@@ -174,7 +214,7 @@ export class UdirDisputeEngine {
       );
 
     this.audit.record({
-      actorId: params.customerId,
+      actorId: customerId,
       actorRole: "customer",
       action: "UDIR_CASE_RAISED",
       entityType: "UdirCase",
@@ -203,7 +243,10 @@ export class UdirDisputeEngine {
   }): UdirCaseRecord {
     const current = this.getCase(params.caseId);
     if (!current) {
-      throw new Error(`UDIR case "${params.caseId}" not found`);
+      throw httpError(404, `UDIR case "${params.caseId}" not found`);
+    }
+    if ((params.toState as UdirCaseState) === "APPROVED_REFUND") {
+      throw httpError(400, "Use approveAndSettleAdjustment to approve a refund");
     }
     assertValidTransition("UdirCase", UDIR_TRANSITIONS, current.state, params.toState);
 
@@ -234,6 +277,8 @@ export class UdirDisputeEngine {
   /**
    * Resolves a UDIR case as `APPROVED_REFUND` and executes a strictly idempotent
    * adjustment settlement posting (guaranteeing at-most-once customer credit).
+   * Reason codes that are not eligible for a bank adjustment (B1) are refused, and a
+   * failed bank posting leaves the case unchanged.
    */
   public approveAndSettleAdjustment(params: {
     caseId: string;
@@ -243,7 +288,7 @@ export class UdirDisputeEngine {
   }): { disputeCase: UdirCaseRecord; adjustmentRef: string; alreadySettled: boolean } {
     const current = this.getCase(params.caseId);
     if (!current) {
-      throw new Error(`UDIR case "${params.caseId}" not found`);
+      throw httpError(404, `UDIR case "${params.caseId}" not found`);
     }
 
     const existingAdj = this.db
@@ -259,6 +304,12 @@ export class UdirDisputeEngine {
     }
 
     assertValidTransition("UdirCase", UDIR_TRANSITIONS, current.state, "APPROVED_REFUND");
+    if (!UDIR_REASON_SPECS[current.reason_code].autoAdjustmentEligible) {
+      throw httpError(
+        409,
+        `${current.reason_code} disputes are refunded by the merchant, not by a bank adjustment`
+      );
+    }
 
     const nowIso = (params.now ?? new Date()).toISOString();
     const idempotencyKey = `UDIR-ADJ-${current.case_id}`;

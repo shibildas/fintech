@@ -133,8 +133,9 @@ export function renderConsumerUiHtml(): string {
               <option value="T2">T2 — Beneficiary bank timeout (24h TAT)</option>
               <option value="B1">B1 — Goods/services not delivered (120h TAT)</option>
             </select></label>
-            <label>UPI reference (RRN)<input id="udirRrn" value="632810000888" inputmode="numeric" maxlength="12" /></label>
+            <label>UPI reference (RRN)<input id="udirRrn" placeholder="From the customer's receipt" autocomplete="off" /><span class="field-help">Must match a real payment. Pay from the customer app first.</span></label>
             <label>Amount<span class="money"><input id="udirAmt" inputmode="decimal" value="500" /></span></label>
+            <button class="secondary" onclick="useLatestUdirPayment(this)">Use latest payment</button>
             <button onclick="raiseUdirCase(this)">Raise UDIR case</button>
           </div>
           <div id="udirActions" class="hidden" style="margin-top:12px;">
