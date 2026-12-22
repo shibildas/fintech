@@ -100,6 +100,18 @@ export const CONSUMER_CONSOLE_SCRIPT = String.raw`
         document.getElementById("udirCaseId").textContent = c.case_id + " (" + c.reason_code + ")";
         document.getElementById("udirState").innerHTML = statusBadge(c.state);
       }
+      async function useLatestUdirPayment(btn) {
+        const res = await runAction(btn, null, "Looking up", async () => {
+          const out = await api("GET", "/api/udir/payments");
+          const latest = out.body?.payments?.[0];
+          return { ...out, successText: latest ? "Filled in payment " + latest.rrn : "No payments yet. Pay from the customer app first.", details: latest ? [["From", latest.payer_vpa], ["To", latest.payee_vpa || "-"], ["Amount", formatInr(latest.amount_paise)]] : undefined };
+        });
+        const latest = res && res.status === 200 ? res.body?.payments?.[0] : null;
+        if (latest) {
+          document.getElementById("udirRrn").value = latest.rrn;
+          document.getElementById("udirAmt").value = (latest.amount_paise / 100).toFixed(2);
+        }
+      }
       async function raiseUdirCase(btn) {
         const reasonCode = document.getElementById("udirCode").value;
         const switchRrn = document.getElementById("udirRrn").value.trim();

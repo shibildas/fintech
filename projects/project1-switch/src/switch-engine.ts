@@ -1338,6 +1338,15 @@ export class CentralSwitch {
       .get(rrn) as unknown as SwitchTransactionRecord | undefined;
   }
 
+  /**
+   * Lists the most recent switch transactions, newest first.
+   */
+  public listRecentTransactions(limit = 10): SwitchTransactionRecord[] {
+    return this.db
+      .prepare(`SELECT * FROM switch_transactions ORDER BY created_at DESC LIMIT ?`)
+      .all(limit) as unknown as SwitchTransactionRecord[];
+  }
+
   public getTransactionById(transactionId: string): SwitchTransactionRecord | undefined {
     return this.db
       .prepare(`SELECT * FROM switch_transactions WHERE transaction_id = ?`)

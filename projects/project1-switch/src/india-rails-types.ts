@@ -7,6 +7,24 @@ import type { DoubleEntryLedger } from "@fintech/core";
 export const IMPS_MAX_AMOUNT_PAISE = 50_000_000; // ₹5,00,000.00
 export const RTGS_MIN_AMOUNT_PAISE = 20_000_000; // ₹2,00,000.00
 
+/**
+ * Throws an HTTP 400 error unless the amount is a positive whole number of paise.
+ */
+export function assertPositiveIntegerPaise(amountPaise: number): void {
+  if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+    throw Object.assign(new Error("Transfer amount must be a positive integer in paise"), {
+      statusCode: 400,
+    });
+  }
+}
+
+/**
+ * Formats paise as Indian rupees for error messages, e.g. `₹5,00,000`.
+ */
+export function formatRupees(paise: number): string {
+  return `₹${(paise / 100).toLocaleString("en-IN")}`;
+}
+
 export type IndiaRailType = "IMPS" | "NEFT" | "RTGS";
 
 /**
@@ -16,7 +34,10 @@ export interface BankSettlementPort {
   readonly config: { readonly branchPrefix: string };
   readonly ledger: Pick<
     DoubleEntryLedger,
-    "debitCustomerAccountByRrn" | "creditCustomerAccountByRrn" | "reverseDebitByRrn"
+    | "debitCustomerAccountByRrn"
+    | "creditCustomerAccountByRrn"
+    | "reverseDebitByRrn"
+    | "hasReversalForRrn"
   >;
 }
 

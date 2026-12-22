@@ -2,6 +2,13 @@ import crypto from "node:crypto";
 import { openDatabase, type PostgresDatabaseSync } from "@fintech/core";
 import { RoutingPrefixTrie } from "../../../packages/core/src/index.ts";
 import { LEGACY_KEY_ID, VaultKeyring } from "./vault-keyring.ts";
+import {
+  backfillFingerprints,
+  computeFingerprint,
+  ensureFingerprintKeyCheckColumn,
+  fingerprintKeyCheck,
+  resolveFingerprintKey,
+} from "./vault-fingerprint.ts";
 import { rewrapToActiveKey, vaultKeyUsage, type VaultKeyUsage } from "./vault-key-rotation.ts";
 
 export { runPciGrepTest } from "./pci-grep.ts";
@@ -37,17 +44,16 @@ export interface PublicTokenMetadata {
 export interface VaultConfig {
   keyring?: VaultKeyring; // Preferred: multi-key ring with an active key id
   encryptionKeyHex?: string; // Single 32-byte hex key, treated as key id `k0`
-  hmacFingerprintKeyHex?: string; // Separate 32-byte vault/HSM key for HMAC-SHA256 card fingerprinting
+  hmacFingerprintKeyHex?: string; // Separate 32-byte HMAC key; defaults to VAULT_FINGERPRINT_KEY
   adapterCredential?: string; // Internal credential required to call detokenize()
   dbPath?: string;
 }
-
-const DEFAULT_DEV_HMAC_KEY_HEX = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 export class TokenVaultService {
   public readonly vaultDb: PostgresDatabaseSync;
   public readonly keyring: VaultKeyring;
   private readonly hmacFingerprintKey: Buffer;
+  private readonly fingerprintKcv: string;
   private readonly adapterCredential: string;
   private readonly binTrie = new RoutingPrefixTrie<{
     network: CardNetwork;
@@ -58,13 +64,11 @@ export class TokenVaultService {
     // PCI isolation: the vault can live on its own PostgreSQL (VAULT_DATABASE_URL).
     this.vaultDb = openDatabase(config?.dbPath ?? ":memory:", { role: "vault" });
     this.keyring = config?.keyring ?? VaultKeyring.single(config?.encryptionKeyHex);
-    const hmacHex = config?.hmacFingerprintKeyHex ?? DEFAULT_DEV_HMAC_KEY_HEX;
-    this.hmacFingerprintKey = Buffer.from(hmacHex, "hex");
-    if (this.hmacFingerprintKey.length !== 32) {
-      throw new Error("Vault HMAC fingerprint key must be 32 bytes (64 hex chars)");
-    }
+    this.hmacFingerprintKey = resolveFingerprintKey(config?.hmacFingerprintKeyHex);
+    this.fingerprintKcv = fingerprintKeyCheck(this.hmacFingerprintKey);
     this.adapterCredential = config?.adapterCredential ?? "INTERNAL_ACQUIRER_ADAPTER_SECRET_KEY";
     this.initSchema();
+    backfillFingerprints(this.vaultDb, this.keyring, this.hmacFingerprintKey);
     this.seedBinTable();
   }
 
@@ -113,6 +117,7 @@ export class TokenVaultService {
         `ALTER TABLE vault_tokens ADD COLUMN card_fingerprint TEXT NOT NULL DEFAULT ''`
       );
     }
+    ensureFingerprintKeyCheckColumn(this.vaultDb);
     this.vaultDb.exec(`CREATE INDEX IF NOT EXISTS idx_vault_key_id ON vault_tokens(key_id)`);
     this.vaultDb.exec(
       `CREATE INDEX IF NOT EXISTS idx_vault_merchant_fingerprint ON vault_tokens(merchant_id, card_fingerprint)`
@@ -123,11 +128,7 @@ export class TokenVaultService {
    * Computes a deterministic, non-reversible vault-keyed HMAC-SHA256 fingerprint for a PAN.
    */
   public computeCardFingerprint(cleanPan: string): string {
-    const digest = crypto
-      .createHmac("sha256", this.hmacFingerprintKey)
-      .update(cleanPan, "utf8")
-      .digest("hex");
-    return `fp_${digest.slice(0, 32)}`;
+    return computeFingerprint(this.hmacFingerprintKey, cleanPan);
   }
 
   private seedBinTable(): void {
@@ -177,9 +178,9 @@ export class TokenVaultService {
       .prepare(
         `INSERT INTO vault_tokens (
           token, encrypted_card_hex, iv_hex, auth_tag_hex, key_id, card_fingerprint,
-          network, issuer_bank, bin6, last_four, expiry,
+          fingerprint_kcv, network, issuer_bank, bin6, last_four, expiry,
           merchant_id, customer_reference, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         token,
@@ -188,6 +189,7 @@ export class TokenVaultService {
         sealed.authTagHex,
         sealed.keyId,
         cardFingerprint,
+        this.fingerprintKcv,
         network,
         issuerBank,
         bin6,

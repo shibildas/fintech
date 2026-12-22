@@ -1,3 +1,4 @@
+import { escapeXml, extractXmlTag, unescapeXml } from "./iso20022-xml.ts";
 /**
  * ISO 20022 Message Mapper (`pacs.008.001.08` & `pacs.002.001.10`) — Issue #66
  *
@@ -50,37 +51,10 @@ const ISO8583_TO_ISO20022_STATUS: Record<
   "00": { txSts: "ACSC", info: "AcceptedSettlementCompleted" },
   "51": { txSts: "RJCT", reasonCode: "AM04", info: "InsufficientFunds" },
   "14": { txSts: "RJCT", reasonCode: "AC01", info: "IncorrectAccountNumberOrVpa" },
-  "55": { txSts: "RJCT", reasonCode: "AUTH", info: "InvalidPinOrAuthenticationFailed" },
-  "68": { txSts: "PDNG", reasonCode: "TECH", info: "ResponseReceivedTooLateTimeout" },
-  "91": { txSts: "RJCT", reasonCode: "AGNT", info: "IssuerOrSwitchInoperative" },
+  "55": { txSts: "RJCT", reasonCode: "MS03", info: "InvalidPinOrAuthenticationFailed" },
+  "68": { txSts: "PDNG", reasonCode: "AB05", info: "ResponseReceivedTooLateTimeout" },
+  "91": { txSts: "RJCT", reasonCode: "AB07", info: "IssuerOrSwitchInoperative" },
 };
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function unescapeXml(value: string): string {
-  return value
-    .replace(/&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&gt;/g, ">")
-    .replace(/&lt;/g, "<")
-    .replace(/&amp;/g, "&");
-}
-
-function extractXmlTag(xml: string, tag: string): string {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
-  const match = xml.match(re);
-  if (!match) {
-    throw new Error(`Missing required ISO 20022 XML element <${tag}>`);
-  }
-  return unescapeXml(match[1].trim());
-}
 
 /**
  * Formats integer minor units (paise/cents) into an exact 2-decimal ISO 20022 string without floats.
@@ -159,6 +133,29 @@ export function buildPacs008FromPayment(params: {
   };
 }
 
+const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+/**
+ * Renders an agent's `FinInstnId`: an Indian IFSC goes in `ClrSysMmbId` under clearing system
+ * `INFSC`; anything else is treated as a SWIFT BIC in `BICFI`.
+ */
+function agentXml(bicOrIfsc: string): string {
+  const id = bicOrIfsc.trim().toUpperCase();
+  if (IFSC_PATTERN.test(id)) {
+    return `<FinInstnId><ClrSysMmbId><ClrSysId><Cd>INFSC</Cd></ClrSysId><MmbId>${escapeXml(id)}</MmbId></ClrSysMmbId></FinInstnId>`;
+  }
+  return `<FinInstnId><BICFI>${escapeXml(id)}</BICFI></FinInstnId>`;
+}
+
+/**
+ * Reads an agent's IFSC (`ClrSysMmbId/MmbId`) or BIC (`BICFI`) back from its XML block.
+ */
+function parseAgent(agentBlock: string): string {
+  return agentBlock.includes("<MmbId>")
+    ? extractXmlTag(agentBlock, "MmbId")
+    : extractXmlTag(agentBlock, "BICFI");
+}
+
 /**
  * Serializes a `Pacs008CreditTransfer` into an ISO 20022 XML document.
  */
@@ -173,6 +170,7 @@ export function serializePacs008Xml(msg: Pacs008CreditTransfer): string {
       <MsgId>${escapeXml(msg.msgId)}</MsgId>
       <CreDtTm>${escapeXml(msg.creDtTm)}</CreDtTm>
       <NbOfTxs>${msg.nbOfTxs}</NbOfTxs>
+      <SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>
     </GrpHdr>
     <CdtTrfTxInf>
       <PmtId>
@@ -183,8 +181,8 @@ export function serializePacs008Xml(msg: Pacs008CreditTransfer): string {
       <ChrgBr>${msg.chrgBr}</ChrgBr>
       <Dbtr><Nm>${escapeXml(msg.debtor.name)}</Nm></Dbtr>
       <DbtrAcct><Id><Othr><Id>${escapeXml(msg.debtor.accountId)}</Id></Othr></Id></DbtrAcct>
-      <DbtrAgt><FinInstnId><BICFI>${escapeXml(msg.debtor.agentBicOrIfsc)}</BICFI></FinInstnId></DbtrAgt>
-      <CdtrAgt><FinInstnId><BICFI>${escapeXml(msg.creditor.agentBicOrIfsc)}</BICFI></FinInstnId></CdtrAgt>
+      <DbtrAgt>${agentXml(msg.debtor.agentBicOrIfsc)}</DbtrAgt>
+      <CdtrAgt>${agentXml(msg.creditor.agentBicOrIfsc)}</CdtrAgt>
       <Cdtr><Nm>${escapeXml(msg.creditor.name)}</Nm></Cdtr>
       <CdtrAcct><Id><Othr><Id>${escapeXml(msg.creditor.accountId)}</Id></Othr></Id></CdtrAcct>${rmtInf}
     </CdtTrfTxInf>
@@ -228,14 +226,14 @@ export function parsePacs008Xml(xml: string): Pacs008CreditTransfer {
       accountId: extractXmlTag(dbtrAcctBlock, "Id")
         .replace(/<\/?Othr>|<\/?Id>/g, "")
         .trim(),
-      agentBicOrIfsc: extractXmlTag(dbtrAgtBlock, "BICFI"),
+      agentBicOrIfsc: parseAgent(dbtrAgtBlock),
     },
     creditor: {
       name: extractXmlTag(cdtrBlock, "Nm"),
       accountId: extractXmlTag(cdtrAcctBlock, "Id")
         .replace(/<\/?Othr>|<\/?Id>/g, "")
         .trim(),
-      agentBicOrIfsc: extractXmlTag(cdtrAgtBlock, "BICFI"),
+      agentBicOrIfsc: parseAgent(cdtrAgtBlock),
     },
     remittanceInfo: rmtMatch ? unescapeXml(rmtMatch[1].trim()) : undefined,
   };
@@ -279,7 +277,7 @@ export function serializePacs002Xml(report: Pacs002StatusReport): string {
       <CreDtTm>${escapeXml(report.creDtTm)}</CreDtTm>
     </GrpHdr>
     <TxInfAndSts>
-      <OrgnlGrpInf><OrgnlMsgId>${escapeXml(report.originalMsgId)}</OrgnlMsgId></OrgnlGrpInf>
+      <OrgnlGrpInf><OrgnlMsgId>${escapeXml(report.originalMsgId)}</OrgnlMsgId><OrgnlMsgNmId>pacs.008.001.08</OrgnlMsgNmId></OrgnlGrpInf>
       <OrgnlEndToEndId>${escapeXml(report.originalEndToEndId)}</OrgnlEndToEndId>
       <OrgnlTxId>${escapeXml(report.originalTxId)}</OrgnlTxId>
       <TxSts>${report.txSts}</TxSts>${rsnBlock}

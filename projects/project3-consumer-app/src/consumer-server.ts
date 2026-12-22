@@ -505,7 +505,11 @@ export class ConsumerHttpServer {
           return;
         }
 
-        if (pathname.startsWith("/api/risk/") || pathname.startsWith("/api/disputes")) {
+        if (
+          pathname.startsWith("/api/risk/") ||
+          pathname.startsWith("/api/disputes") ||
+          pathname.startsWith("/api/udir/")
+        ) {
           this.requireOpsToken(req);
           if (
             await handleConsumerOpsRoute({ ctx: this.ctx, method, pathname, json, res, origin })

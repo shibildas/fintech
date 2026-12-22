@@ -123,12 +123,29 @@ export async function handleConsumerOpsRoute(params: {
   }
 
   // NPCI UDIR Dispute Reason Codes, Representment & Idempotent BankCore Adjustments
+  if (method === "GET" && pathname === "/api/udir/payments") {
+    const payments = ctx.p3Switch.listRecentTransactions(10).map((tx) => ({
+      rrn: tx.rrn,
+      amount_paise: Number(tx.amount_paise),
+      payer_vpa: tx.payer_vpa,
+      payee_vpa: tx.payee_vpa,
+      state: tx.state,
+      created_at: tx.created_at,
+    }));
+    writeJsonResponse(res, 200, { payments }, origin);
+    return true;
+  }
+
   if (method === "POST" && pathname === "/api/udir/cases") {
+    const switchRrn = String(json.switchRrn ?? "").trim();
+    if (!switchRrn) {
+      writeJsonResponse(res, 400, { error: "switchRrn is required" }, origin);
+      return true;
+    }
     const c = ctx.udir.raiseCase({
-      customerId: String(json.customerId ?? "cust_anita"),
-      switchRrn: String(json.switchRrn ?? "632810000999"),
+      switchRrn,
       reasonCode: (json.reasonCode as UdirReasonCode) ?? "U005",
-      amountPaise: Number(json.amountPaise ?? 50_000),
+      amountPaise: Number(json.amountPaise ?? 0),
       evidenceNote: json.evidenceNote ? String(json.evidenceNote) : undefined,
     });
     writeJsonResponse(res, 201, c, origin);

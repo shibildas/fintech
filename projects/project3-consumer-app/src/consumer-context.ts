@@ -21,6 +21,8 @@ export interface ConsumerHttpServerContext {
   shadow: VersionedShadowRiskEngine;
   disputes: ConsumerDisputeDesk;
   udir: UdirDisputeEngine;
+  p3Switch: CentralSwitch;
+  p3Banks: ReturnType<typeof createSeededTopology>["banks"];
   opsToken: string;
 }
 
@@ -112,13 +114,32 @@ export function createPersistentConsumerContext(options?: {
   const disputes = new ConsumerDisputeDesk(dbPath("p3-disputes"));
   const udir = new UdirDisputeEngine({
     dbPath: dbPath("p3-udir"),
+    lookupOriginalPayment: (rrn) => {
+      const tx = sw.getTransactionByRrn(rrn);
+      return tx ? { amountPaise: Number(tx.amount_paise), payerVpa: tx.payer_vpa } : undefined;
+    },
     executeAdjustment: (req) => {
-      const res = p1.banks.BANKA.ledger.creditCustomerAccountByRrn({
+      const payer = [p1.psps.PSP1, p1.psps.PSP2]
+        .map((psp) => psp.resolveBankAccountInternal(req.customerId))
+        .find((rec) => rec !== null);
+      const bank = payer ? p1.banks[payer.bank_id as keyof typeof p1.banks] : undefined;
+      if (!payer || !bank) {
+        throw Object.assign(new Error(`No bank account is linked to ${req.customerId}`), {
+          statusCode: 422,
+        });
+      }
+      const res = bank.ledger.creditCustomerAccountByRrn({
         rrn: req.idempotencyKey,
         transactionId: req.idempotencyKey,
-        accountNumber: "987654324521",
+        accountNumber: payer.account_number,
         amountPaise: req.amountPaise,
       });
+      if (res.response_code !== "00") {
+        throw Object.assign(
+          new Error(`The bank did not post the refund (response code ${res.response_code})`),
+          { statusCode: 502 }
+        );
+      }
       return { adjustmentRef: res.journal_id ?? req.idempotencyKey };
     },
   });
@@ -151,6 +172,8 @@ export function createPersistentConsumerContext(options?: {
     shadow,
     disputes,
     udir,
+    p3Switch: sw,
+    p3Banks: p1.banks,
     opsToken: options?.opsToken ?? process.env.P3_OPS_TOKEN ?? "p3_dev_ops_token_2026",
   };
 }

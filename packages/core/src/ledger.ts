@@ -703,6 +703,16 @@ export class DoubleEntryLedger {
    * Rule 3 & Project 1 Requirement 8: Reverses an existing debit by appending
    * offsetting postings with `reversal_of` pointing to the original posting IDs.
    */
+  /**
+   * Returns true when the debit for this RRN has already been reversed.
+   */
+  public hasReversalForRrn(rrn: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 FROM rrn_operations WHERE rrn = ? AND operation = 'REVERSAL'`)
+      .get(rrn);
+    return row !== undefined;
+  }
+
   public reverseDebitByRrn(params: {
     rrn: string;
     transactionId: string;

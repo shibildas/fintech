@@ -74,3 +74,50 @@ test("ISO 20022 pacs.002 status report maps ISO 8583 codes accurately", () => {
   assert.match(xml, /<TxSts>RJCT<\/TxSts>/);
   assert.match(xml, /<Cd>AM04<\/Cd>/);
 });
+
+test("ISO 20022 puts an IFSC in ClrSysMmbId (INFSC), a BIC in BICFI, and includes mandatory headers", () => {
+  const msg = buildPacs008FromPayment({
+    msgId: "MSG-AGENTS-1",
+    endToEndId: "E2E-AGENTS-1",
+    txId: "TX-AGENTS-1",
+    amountPaise: 10_000,
+    debtor: { name: "Anita", accountId: "111", agentBicOrIfsc: "BNKA0001001" },
+    creditor: { name: "Supplier GmbH", accountId: "DE89", agentBicOrIfsc: "DEUTDEFF" },
+  });
+  const xml = serializePacs008Xml(msg);
+  assert.match(
+    xml,
+    /<DbtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>INFSC<\/Cd><\/ClrSysId><MmbId>BNKA0001001<\/MmbId><\/ClrSysMmbId><\/FinInstnId><\/DbtrAgt>/
+  );
+  assert.match(xml, /<CdtrAgt><FinInstnId><BICFI>DEUTDEFF<\/BICFI><\/FinInstnId><\/CdtrAgt>/);
+  assert.match(
+    xml,
+    /<NbOfTxs>1<\/NbOfTxs>\s*<SttlmInf><SttlmMtd>CLRG<\/SttlmMtd><\/SttlmInf>\s*<\/GrpHdr>/
+  );
+
+  const parsed = parsePacs008Xml(xml);
+  assert.equal(parsed.debtor.agentBicOrIfsc, "BNKA0001001");
+  assert.equal(parsed.creditor.agentBicOrIfsc, "DEUTDEFF");
+
+  const report = serializePacs002Xml(
+    buildPacs002StatusReport({
+      msgId: "MSG-STS-1",
+      originalMsgId: msg.msgId,
+      originalEndToEndId: msg.endToEndId,
+      originalTxId: msg.txId,
+      iso8583ResponseCode: "68",
+    })
+  );
+  assert.match(
+    report,
+    /<OrgnlMsgId>MSG-AGENTS-1<\/OrgnlMsgId><OrgnlMsgNmId>pacs.008.001.08<\/OrgnlMsgNmId>/
+  );
+});
+
+test("ISO 20022 status reasons use ISO external codes only", () => {
+  const external = new Set(["AM04", "AC01", "MS03", "AB05", "AB07", "NARR"]);
+  for (const code of ["51", "14", "55", "68", "91", "99"]) {
+    const { reasonCode } = mapIso8583ToIso20022Status(code);
+    assert.ok(reasonCode && external.has(reasonCode), `${code} -> ${reasonCode}`);
+  }
+});
