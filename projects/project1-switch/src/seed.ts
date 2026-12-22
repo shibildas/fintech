@@ -108,29 +108,41 @@ export function createSeededTopology(options?: { dataDir?: string }): SeededProj
     openingBalancePaise: 200_000,
   });
 
-  // Seed VPA Directory Mappings at PSP1 and PSP2
-  PSP1.registerVpa({
+  const seedVpaIfMissing = (
+    psp: PspSimulator,
+    params: Parameters<PspSimulator["registerVpa"]>[0]
+  ) => {
+    const exists = psp.db
+      .prepare(`SELECT 1 FROM vpa_mappings WHERE vpa = ?`)
+      .get(params.vpa.trim().toLowerCase());
+    if (!exists) {
+      psp.registerVpa(params);
+    }
+  };
+
+  // Seed VPA Directory Mappings at PSP1 and PSP2 idempotently
+  seedVpaIfMissing(PSP1, {
     vpa: "anita@psp1",
     bankId: "BANKA",
     accountNumber: "987654324521",
     holderName: "Anita Sharma",
   });
 
-  PSP1.registerVpa({
+  seedVpaIfMissing(PSP1, {
     vpa: "rahul@psp1",
     bankId: "BANKB",
     accountNumber: "876543218899",
     holderName: "Rahul Verma",
   });
 
-  PSP2.registerVpa({
+  seedVpaIfMissing(PSP2, {
     vpa: "shop@psp2",
     bankId: "BANKC",
     accountNumber: "765432103344",
     holderName: "Koramangala Book Shop",
   });
 
-  PSP2.registerVpa({
+  seedVpaIfMissing(PSP2, {
     vpa: "coffee@psp2",
     bankId: "BANKB",
     accountNumber: "876543217766",
