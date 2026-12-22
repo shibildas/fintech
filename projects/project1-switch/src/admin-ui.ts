@@ -172,7 +172,8 @@ export function renderSwitchAdminHtml(activeCycleId: string): string {
             <label>Bank status<select id="isoCode">
               <option value="00">00 — Settled (ACSC)</option>
               <option value="51">51 — Insufficient funds (RJCT / AM04)</option>
-              <option value="68">68 — Timeout (PDNG / TECH)</option>
+              <option value="68">68 — Timeout (PDNG / AB05)</option>
+              <option value="14">14 — Wrong account (RJCT / AC01)</option>
             </select></label>
             <button class="secondary" onclick="previewIso20022(this)">Generate ISO 20022 XML</button>
           </div>
