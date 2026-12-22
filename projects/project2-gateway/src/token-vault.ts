@@ -23,6 +23,7 @@ export type CardNetwork = "VISA" | "MASTERCARD" | "RUPAY" | "AMEX" | "UNKNOWN";
 
 export interface PublicTokenMetadata {
   token: string;
+  card_fingerprint: string; // Vault-keyed HMAC-SHA256(PAN); safe for dedupe/velocity without raw SHA-256 brute-force risk
   network: CardNetwork;
   issuer_bank: string;
   bin6: string; // First 6 digits for routing (Req 10); never the full PAN
@@ -36,13 +37,17 @@ export interface PublicTokenMetadata {
 export interface VaultConfig {
   keyring?: VaultKeyring; // Preferred: multi-key ring with an active key id
   encryptionKeyHex?: string; // Single 32-byte hex key, treated as key id `k0`
+  hmacFingerprintKeyHex?: string; // Separate 32-byte vault/HSM key for HMAC-SHA256 card fingerprinting
   adapterCredential?: string; // Internal credential required to call detokenize()
   dbPath?: string;
 }
 
+const DEFAULT_DEV_HMAC_KEY_HEX = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
 export class TokenVaultService {
   public readonly vaultDb: PostgresDatabaseSync;
   public readonly keyring: VaultKeyring;
+  private readonly hmacFingerprintKey: Buffer;
   private readonly adapterCredential: string;
   private readonly binTrie = new RoutingPrefixTrie<{
     network: CardNetwork;
@@ -53,6 +58,11 @@ export class TokenVaultService {
     // PCI isolation: the vault can live on its own PostgreSQL (VAULT_DATABASE_URL).
     this.vaultDb = openDatabase(config?.dbPath ?? ":memory:", { role: "vault" });
     this.keyring = config?.keyring ?? VaultKeyring.single(config?.encryptionKeyHex);
+    const hmacHex = config?.hmacFingerprintKeyHex ?? DEFAULT_DEV_HMAC_KEY_HEX;
+    this.hmacFingerprintKey = Buffer.from(hmacHex, "hex");
+    if (this.hmacFingerprintKey.length !== 32) {
+      throw new Error("Vault HMAC fingerprint key must be 32 bytes (64 hex chars)");
+    }
     this.adapterCredential = config?.adapterCredential ?? "INTERNAL_ACQUIRER_ADAPTER_SECRET_KEY";
     this.initSchema();
     this.seedBinTable();
@@ -66,6 +76,7 @@ export class TokenVaultService {
         iv_hex TEXT NOT NULL,
         auth_tag_hex TEXT NOT NULL,
         key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}',
+        card_fingerprint TEXT NOT NULL DEFAULT '',
         network TEXT NOT NULL,
         issuer_bank TEXT NOT NULL,
         bin6 TEXT NOT NULL,
@@ -91,7 +102,32 @@ export class TokenVaultService {
         `ALTER TABLE vault_tokens ADD COLUMN key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}'`
       );
     }
+    const hasFingerprint = this.vaultDb
+      .prepare(
+        `SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'vault_tokens' AND column_name = 'card_fingerprint'`
+      )
+      .get();
+    if (!hasFingerprint) {
+      this.vaultDb.exec(
+        `ALTER TABLE vault_tokens ADD COLUMN card_fingerprint TEXT NOT NULL DEFAULT ''`
+      );
+    }
     this.vaultDb.exec(`CREATE INDEX IF NOT EXISTS idx_vault_key_id ON vault_tokens(key_id)`);
+    this.vaultDb.exec(
+      `CREATE INDEX IF NOT EXISTS idx_vault_merchant_fingerprint ON vault_tokens(merchant_id, card_fingerprint)`
+    );
+  }
+
+  /**
+   * Computes a deterministic, non-reversible vault-keyed HMAC-SHA256 fingerprint for a PAN.
+   */
+  public computeCardFingerprint(cleanPan: string): string {
+    const digest = crypto
+      .createHmac("sha256", this.hmacFingerprintKey)
+      .update(cleanPan, "utf8")
+      .digest("hex");
+    return `fp_${digest.slice(0, 32)}`;
   }
 
   private seedBinTable(): void {
@@ -133,16 +169,17 @@ export class TokenVaultService {
     const lastFour = cleanPan.slice(-4);
 
     const sealed = this.keyring.seal(cleanPan);
+    const cardFingerprint = this.computeCardFingerprint(cleanPan);
     const token = `tok_${crypto.randomBytes(12).toString("hex")}`;
     const nowIso = (params.now ?? new Date()).toISOString();
 
     this.vaultDb
       .prepare(
         `INSERT INTO vault_tokens (
-          token, encrypted_card_hex, iv_hex, auth_tag_hex, key_id,
+          token, encrypted_card_hex, iv_hex, auth_tag_hex, key_id, card_fingerprint,
           network, issuer_bank, bin6, last_four, expiry,
           merchant_id, customer_reference, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         token,
@@ -150,6 +187,7 @@ export class TokenVaultService {
         sealed.ivHex,
         sealed.authTagHex,
         sealed.keyId,
+        cardFingerprint,
         network,
         issuerBank,
         bin6,
@@ -162,6 +200,7 @@ export class TokenVaultService {
 
     return {
       token,
+      card_fingerprint: cardFingerprint,
       network,
       issuer_bank: issuerBank,
       bin6,
@@ -254,7 +293,7 @@ export class TokenVaultService {
   public getPublicTokenMetadata(token: string, merchantId: string): PublicTokenMetadata {
     const row = this.vaultDb
       .prepare(
-        `SELECT token, network, issuer_bank, bin6, last_four, expiry, merchant_id, customer_reference, created_at
+        `SELECT token, card_fingerprint, network, issuer_bank, bin6, last_four, expiry, merchant_id, customer_reference, created_at
          FROM vault_tokens WHERE token = ?`
       )
       .get(token) as unknown as PublicTokenMetadata | undefined;
@@ -284,12 +323,29 @@ export class TokenVaultService {
   ): PublicTokenMetadata[] {
     return this.vaultDb
       .prepare(
-        `SELECT token, network, issuer_bank, bin6, last_four, expiry, merchant_id, customer_reference, created_at
+        `SELECT token, card_fingerprint, network, issuer_bank, bin6, last_four, expiry, merchant_id, customer_reference, created_at
          FROM vault_tokens
          WHERE merchant_id = ? AND customer_reference = ?
          ORDER BY created_at DESC`
       )
       .all(merchantId, customerReference) as unknown as PublicTokenMetadata[];
+  }
+
+  /**
+   * Lists tokens for a merchant matching a vault-keyed `card_fingerprint` (duplicate/velocity checks).
+   */
+  public findTokensByFingerprint(
+    merchantId: string,
+    cardFingerprint: string
+  ): PublicTokenMetadata[] {
+    return this.vaultDb
+      .prepare(
+        `SELECT token, card_fingerprint, network, issuer_bank, bin6, last_four, expiry, merchant_id, customer_reference, created_at
+         FROM vault_tokens
+         WHERE merchant_id = ? AND card_fingerprint = ?
+         ORDER BY created_at DESC`
+      )
+      .all(merchantId, cardFingerprint) as unknown as PublicTokenMetadata[];
   }
 
   public deleteToken(token: string, merchantId: string): boolean {
