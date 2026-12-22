@@ -61,9 +61,13 @@ export const GATEWAY_UI_SCRIPT = String.raw`
           const ord = await api("POST", "/api/orders", { amountPaise, idempotencyKey: "ui_ord_" + Date.now(), merchantOrderId: "dash_" + Date.now() });
           if (ord.status !== 201) return ord;
           let body = { orderId: ord.body.order.id, method };
+          let vaultMeta = null;
           if (method === "CARD") {
             const tok = await api("POST", "/api/vault/tokenize", { cardNumber: document.getElementById("cardPan").value.replace(/[\s-]/g, ""), expiry: "12/29", merchantId: ord.body.order.merchant_id });
             if (tok.status !== 201 && tok.status !== 200) return tok;
+            vaultMeta = tok.body;
+            const fpEl = document.getElementById("vaultFpInput");
+            if (fpEl && vaultMeta?.card_fingerprint) fpEl.value = vaultMeta.card_fingerprint;
             body = { ...body, tokenId: tok.body.token, cardOtp: document.getElementById("cardOtp").value.trim() };
           } else {
             body = { ...body, upiPayerVpa: document.getElementById("upiVpa").value.trim(), upiRawPin: document.getElementById("upiPin").value.trim() };
@@ -79,10 +83,30 @@ export const GATEWAY_UI_SCRIPT = String.raw`
             return { ...pay, status: 402, body: { error: "The payment was declined (" + statusText(p.state) + "). Nothing was charged." } };
           }
           return { ...pay, successText: formatInr(amountPaise) + " received",
-            details: p ? [["Payment", p.id], ["Method", METHODS[p.method] || p.method], ["Processed by", PROCESSORS[p.acquirer_id] || p.acquirer_id], ["Status", statusText(p.state)]] : undefined };
+            details: p ? [["Payment", p.id], ["Method", METHODS[p.method] || p.method], ["Processed by", PROCESSORS[p.acquirer_id] || p.acquirer_id], ["Status", statusText(p.state)], ...(vaultMeta?.card_fingerprint ? [["Vault fingerprint", vaultMeta.card_fingerprint], ["Vault key ID", vaultMeta.active_key_id || "k0"]] : [])] : undefined };
         });
         document.getElementById("upiPin").value = ""; document.getElementById("cardOtp").value = "";
         if (res && res.status === 200) { checkParity(null); loadPayments(null); loadWebhooks(null); }
+      }
+
+      async function lookupVaultFingerprint(btn) {
+        const fp = document.getElementById("vaultFpInput").value.trim();
+        const res = await runAction(btn, null, "Searching", async () => {
+          const out = await api("GET", "/api/vault/fingerprint/" + encodeURIComponent(fp));
+          return {
+            ...out,
+            successText: "Found " + plural(out.body?.count ?? 0, "matching token") + " (active key " + (out.body?.active_key_id || "k0") + ")",
+            details: out.body?.count ? [["Fingerprint", out.body.fingerprint], ["Latest token", out.body.tokens[0].token], ["Network / Last 4", out.body.tokens[0].network + " •••• " + out.body.tokens[0].last_four]] : undefined
+          };
+        });
+        if (res && res.status === 200) {
+          const tokens = res.body.tokens || [];
+          document.getElementById("vaultFpResult").innerHTML = tokens.length
+            ? '<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>Token</th><th>Card</th><th>Created</th></tr></thead><tbody>' +
+              tokens.map(t => '<tr><td class="mono">' + esc(t.token) + '</td><td>' + esc(t.network) + ' •••• ' + esc(t.last_four) + '</td><td>' + esc(formatWhen(t.created_at)) + '</td></tr>').join("") +
+              '</tbody></table></div>'
+            : "";
+        }
       }
 
       async function loadPayments(btn) {

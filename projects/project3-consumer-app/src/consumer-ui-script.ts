@@ -93,4 +93,37 @@ export const CONSUMER_CONSOLE_SCRIPT = String.raw`
           a.download = "npci-case-" + disputeId + ".json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         }
       }
+      let activeUdirCaseId = null;
+      function renderUdirState(c) {
+        activeUdirCaseId = c.case_id;
+        document.getElementById("udirActions").classList.remove("hidden");
+        document.getElementById("udirCaseId").textContent = c.case_id + " (" + c.reason_code + ")";
+        document.getElementById("udirState").innerHTML = statusBadge(c.state);
+      }
+      async function raiseUdirCase(btn) {
+        const reasonCode = document.getElementById("udirCode").value;
+        const switchRrn = document.getElementById("udirRrn").value.trim();
+        const amountPaise = rupeesOf("udirAmt");
+        const res = await runAction(btn, null, "Raising", async () => {
+          const out = await api("POST", "/api/udir/cases", { reasonCode, switchRrn, amountPaise });
+          return { ...out, successText: "UDIR case " + (out.body?.case_id || "") + " raised", details: out.body?.case_id ? [["Reason", out.body.reason_code], ["Amount", formatInr(out.body.amount_paise)], ["SLA deadline", formatWhen(out.body.sla_deadline_at)]] : undefined };
+        });
+        if (res && res.status === 201) renderUdirState(res.body);
+      }
+      async function moveUdirState(btn, toState) {
+        if (!activeUdirCaseId) return;
+        const res = await runAction(btn, null, "Updating", async () => {
+          const out = await api("POST", "/api/udir/cases/" + encodeURIComponent(activeUdirCaseId) + "/transition", { toState });
+          return { ...out, successText: "Moved UDIR case to " + toState, details: false };
+        });
+        if (res && res.status === 200) renderUdirState(res.body);
+      }
+      async function approveUdirCase(btn) {
+        if (!activeUdirCaseId) return;
+        const res = await runAction(btn, null, "Settling", async () => {
+          const out = await api("POST", "/api/udir/cases/" + encodeURIComponent(activeUdirCaseId) + "/approve", {});
+          return { ...out, successText: out.body?.alreadySettled ? "Already settled (idempotent)" : "Adjustment credited to customer bank account", details: out.body?.adjustmentRef ? [["Adjustment ref", out.body.adjustmentRef], ["Status", "APPROVED_REFUND"]] : undefined };
+        });
+        if (res && res.status === 200 && res.body?.disputeCase) renderUdirState(res.body.disputeCase);
+      }
 `;

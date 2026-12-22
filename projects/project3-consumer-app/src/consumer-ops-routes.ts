@@ -1,6 +1,7 @@
 import type http from "node:http";
 import { writeJsonResponse } from "@fintech/core";
 import type { DisputeCategory } from "./dispute-desk.ts";
+import type { UdirCaseState, UdirReasonCode } from "./udir-engine.ts";
 import type { ConsumerHttpServerContext } from "./consumer-context.ts";
 import {
   compileNaturalLanguageRule,
@@ -118,6 +119,44 @@ export async function handleConsumerOpsRoute(params: {
       ctx.disputes.generateEscalatedCaseFile(decodeURIComponent(cfMatch[1])),
       origin
     );
+    return true;
+  }
+
+  // NPCI UDIR Dispute Reason Codes, Representment & Idempotent BankCore Adjustments
+  if (method === "POST" && pathname === "/api/udir/cases") {
+    const c = ctx.udir.raiseCase({
+      customerId: String(json.customerId ?? "cust_anita"),
+      switchRrn: String(json.switchRrn ?? "632810000999"),
+      reasonCode: (json.reasonCode as UdirReasonCode) ?? "U005",
+      amountPaise: Number(json.amountPaise ?? 50_000),
+      evidenceNote: json.evidenceNote ? String(json.evidenceNote) : undefined,
+    });
+    writeJsonResponse(res, 201, c, origin);
+    return true;
+  }
+
+  const udirTransitionMatch = pathname.match(/^\/api\/udir\/cases\/([^/]+)\/transition$/);
+  if (method === "POST" && udirTransitionMatch) {
+    const caseId = decodeURIComponent(udirTransitionMatch[1]);
+    const updated = ctx.udir.transitionCase({
+      caseId,
+      toState: String(json.toState ?? "UNDER_REVIEW") as Exclude<UdirCaseState, "APPROVED_REFUND">,
+      actorId: String(json.actorId ?? "risk.admin"),
+      evidenceNote: json.evidenceNote ? String(json.evidenceNote) : undefined,
+    });
+    writeJsonResponse(res, 200, updated, origin);
+    return true;
+  }
+
+  const udirApproveMatch = pathname.match(/^\/api\/udir\/cases\/([^/]+)\/approve$/);
+  if (method === "POST" && udirApproveMatch) {
+    const caseId = decodeURIComponent(udirApproveMatch[1]);
+    const settled = ctx.udir.approveAndSettleAdjustment({
+      caseId,
+      actorId: String(json.actorId ?? "risk.admin"),
+      resolutionNote: json.resolutionNote ? String(json.resolutionNote) : "Approved via UDIR Desk",
+    });
+    writeJsonResponse(res, 200, settled, origin);
     return true;
   }
 

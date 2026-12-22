@@ -253,11 +253,37 @@ export class GatewayHttpServer {
             merchantId: String(json.merchantId ?? this.ctx.seededMerchantId),
             customerReference: json.customerReference ? String(json.customerReference) : null,
           });
-          writeJsonResponse(res, 201, meta, origin);
+          writeJsonResponse(
+            res,
+            201,
+            { ...meta, active_key_id: this.ctx.gateway.vault.keyring.activeKeyId },
+            origin
+          );
           return;
         }
 
         const auth = this.authenticate(req, rawBody);
+
+        if (method === "GET" && pathname.startsWith("/api/vault/fingerprint/")) {
+          const fp = decodeURIComponent(pathname.slice("/api/vault/fingerprint/".length)).trim();
+          if (!/^fp_[a-f0-9]{32}$/.test(fp)) {
+            writeJsonResponse(res, 400, { error: "Invalid vault card fingerprint format" }, origin);
+            return;
+          }
+          const tokens = this.ctx.gateway.vault.findTokensByFingerprint(auth.merchant.id, fp);
+          writeJsonResponse(
+            res,
+            200,
+            {
+              fingerprint: fp,
+              active_key_id: this.ctx.gateway.vault.keyring.activeKeyId,
+              count: tokens.length,
+              tokens,
+            },
+            origin
+          );
+          return;
+        }
 
         if (method === "POST" && pathname === "/api/orders") {
           const amountPaise = validatePositivePaise(json.amountPaise ?? 100_000, "amountPaise");
