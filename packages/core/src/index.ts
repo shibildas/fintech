@@ -1,6 +1,7 @@
 export * from "./money.ts";
 export * from "./security.ts";
 export * from "./iso8583.ts";
+export * from "./iso20022.ts";
 export * from "./audit.ts";
 export * from "./idempotency.ts";
 export * from "./state-machine.ts";
