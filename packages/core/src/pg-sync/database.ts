@@ -23,6 +23,8 @@ import { transactionVerb, translateScript, translateStatement } from "./sql-dial
 
 export const DEFAULT_LOCAL_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/fintech";
 const CALL_TIMEOUT_MS = 60_000;
+/** How long to keep polling for a reply that arrives just after the worker signals. */
+const REPLY_GRACE_MS = 2_000;
 
 export type SqlValue =
   | string
@@ -81,10 +83,17 @@ class Bridge {
     if (waited === "timed-out") {
       throw new PostgresError(`PostgreSQL call timed out after ${CALL_TIMEOUT_MS}ms`);
     }
-    const msg = receiveMessageOnPort(this.port)?.message as
+    // The worker posts its reply before signalling, but a cross-thread message can land a
+    // moment after the signal. Keep polling briefly so a late reply is never left queued for
+    // (and mistaken as the answer to) the next call.
+    type Reply =
       | { ok: true; value: T }
-      | { ok: false; error: { message: string; code?: string; detail?: string } }
-      | undefined;
+      | { ok: false; error: { message: string; code?: string; detail?: string } };
+    let msg = receiveMessageOnPort(this.port)?.message as Reply | undefined;
+    const replyDeadline = performance.now() + REPLY_GRACE_MS;
+    while (!msg && performance.now() < replyDeadline) {
+      msg = receiveMessageOnPort(this.port)?.message as Reply | undefined;
+    }
     if (!msg) throw new PostgresError("PostgreSQL worker returned no result");
     if (!msg.ok) throw new PostgresError(msg.error.message, msg.error.code, msg.error.detail);
     return msg.value;
