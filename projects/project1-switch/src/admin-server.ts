@@ -12,11 +12,16 @@ import {
   validateVpa,
   validatePositivePaise,
   validatePinOrOtp,
+  buildPacs008FromPayment,
+  serializePacs008Xml,
+  buildPacs002StatusReport,
+  serializePacs002Xml,
 } from "../../../packages/core/src/index.ts";
 import { renderSwitchAdminHtml } from "./admin-ui.ts";
 import { CentralSwitch } from "./switch-engine.ts";
 import { SettlementEngine } from "./settlement-engine.ts";
 import { ReconciliationEngine, type ExceptionResolutionAction } from "./reconciliation-engine.ts";
+import { IndiaPaymentRailsEngine, type IndiaRailType } from "./india-rails.ts";
 import type { SeededProject1Topology } from "./seed.ts";
 import type { BankChaosConfig } from "./bank-core.ts";
 
@@ -58,6 +63,32 @@ export class SwitchAdminApp {
   public readonly structuredLogs: Array<Record<string, unknown>> = [];
   public readonly uiAuth: UiAuthStore;
   private readonly adminToken?: string;
+  private railsEngine: IndiaPaymentRailsEngine | null = null;
+
+  private getRailsEngine(): IndiaPaymentRailsEngine {
+    if (!this.railsEngine) {
+      const engine = new IndiaPaymentRailsEngine();
+      engine.registerBank(this.topology.banks.BANKA);
+      engine.registerBank(this.topology.banks.BANKB);
+      engine.registerBank(this.topology.banks.BANKC);
+      const bankA = this.topology.banks.BANKA;
+      const treasuryExists = bankA.db
+        .prepare(`SELECT 1 FROM accounts WHERE account_number = ?`)
+        .get("990000100001");
+      if (!treasuryExists) {
+        bankA.seedCustomerAccount({
+          accountNumber: "990000100001",
+          holderName: "Acme Treasury (RTGS)",
+          rawPin: "1234",
+          openingBalancePaise: 100_000_000, // ₹10,00,000 for live RTGS >= ₹2L demos
+          perTransactionLimitPaise: 60_000_000,
+          dailyLimitPaise: 100_000_000,
+        });
+      }
+      this.railsEngine = engine;
+    }
+    return this.railsEngine;
+  }
 
   constructor(params: {
     sw: CentralSwitch;
@@ -289,6 +320,93 @@ export class SwitchAdminApp {
         transaction: result.transaction,
         hops: result.hops,
         state_history: this.sw.listStateHistoryByRrn(result.transaction.rrn),
+      });
+    }
+
+    // Bank-to-Bank India Payment Rails (IMPS / NEFT Batch / RTGS) & ISO 20022 Preview
+    if (method === "POST" && pathname === "/api/rails/transfer") {
+      this.requireRole(headers, "operator");
+      const p = (body ?? {}) as {
+        rail?: IndiaRailType;
+        fromIfsc?: string;
+        fromAccountNumber?: string;
+        toIfsc?: string;
+        toAccountNumber?: string;
+        amountPaise?: number;
+        rawPin?: string;
+      };
+      const rail = p.rail ?? "IMPS";
+      if (rail !== "IMPS" && rail !== "NEFT" && rail !== "RTGS") {
+        return this.json(400, {
+          error: `Unsupported rail "${String(rail)}" (expected IMPS, NEFT, or RTGS)`,
+        });
+      }
+      const amountPaise = validatePositivePaise(p.amountPaise ?? 10_000, "amountPaise");
+      const fromPin = validatePinOrOtp(p.rawPin, "rawPin");
+      const engine = this.getRailsEngine();
+      const result = engine.submitTransfer(rail, {
+        idempotencyKey: `UI-${rail}-${crypto.randomUUID().slice(0, 8)}`,
+        fromIfsc: p.fromIfsc ?? "BNKA0001001",
+        fromAccountNumber:
+          p.fromAccountNumber ?? (rail === "RTGS" ? "990000100001" : "987654324521"),
+        fromPin,
+        toIfsc: p.toIfsc ?? "BNKB0001002",
+        toAccountNumber: p.toAccountNumber ?? "876543218899",
+        amountPaise,
+      });
+      return this.json(200, { transfer: result });
+    }
+
+    if (method === "POST" && pathname === "/api/rails/neft/process") {
+      this.requireRole(headers, "operator");
+      const p = (body ?? {}) as { batchId?: string };
+      if (!p.batchId) {
+        return this.json(400, { error: "batchId is required to clear a NEFT batch" });
+      }
+      const summary = this.getRailsEngine().processNeftBatch(p.batchId);
+      return this.json(200, { summary });
+    }
+
+    if (method === "POST" && pathname === "/api/iso20022/preview") {
+      this.requireRole(headers, "operator");
+      const p = (body ?? {}) as {
+        txId?: string;
+        amountPaise?: number;
+        fromAccount?: string;
+        toAccount?: string;
+        responseCode?: string;
+      };
+      const amountPaise = validatePositivePaise(p.amountPaise ?? 50_000, "amountPaise");
+      const txId = (p.txId ?? `RRN-${crypto.randomUUID().slice(0, 8).toUpperCase()}`).trim();
+      const pacs008 = buildPacs008FromPayment({
+        msgId: `MSG-${txId}`,
+        endToEndId: `E2E-${txId}`,
+        txId,
+        amountPaise,
+        currency: "INR",
+        debtor: {
+          name: "Anita Sharma",
+          accountId: p.fromAccount ?? "anita@psp1",
+          agentBicOrIfsc: "BNKA0001001",
+        },
+        creditor: {
+          name: "Koramangala Book Shop",
+          accountId: p.toAccount ?? "shop@psp2",
+          agentBicOrIfsc: "BNKC0001003",
+        },
+      });
+      const pacs002 = buildPacs002StatusReport({
+        msgId: `STS-${txId}`,
+        originalMsgId: pacs008.msgId,
+        originalEndToEndId: pacs008.endToEndId,
+        originalTxId: pacs008.txId,
+        iso8583ResponseCode: p.responseCode ?? "00",
+      });
+      return this.json(200, {
+        pacs008,
+        pacs002,
+        pacs008Xml: serializePacs008Xml(pacs008),
+        pacs002Xml: serializePacs002Xml(pacs002),
       });
     }
     // 1. Common Rule 12: Health & Prometheus Metrics Endpoints

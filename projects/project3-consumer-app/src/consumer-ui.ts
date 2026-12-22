@@ -122,6 +122,30 @@ export function renderConsumerUiHtml(): string {
             <button class="secondary" onclick="downloadCaseFile(this)">Download case file</button>
           </div>
         </div>
+        <div class="card">
+          <h3>NPCI UDIR dispute &amp; auto-adjustment</h3>
+          <p class="hint">Raise a standardized UDIR case by reason code, walk through representment, or approve an idempotent BankCore credit adjustment.</p>
+          <div class="row">
+            <label>UDIR reason code<select id="udirCode">
+              <option value="U005">U005 — Debited, beneficiary not credited (24h TAT)</option>
+              <option value="U010">U010 — Duplicate debit (24h TAT)</option>
+              <option value="T1">T1 — Remitter bank timeout (24h TAT)</option>
+              <option value="T2">T2 — Beneficiary bank timeout (24h TAT)</option>
+              <option value="B1">B1 — Goods/services not delivered (120h TAT)</option>
+            </select></label>
+            <label>UPI reference (RRN)<input id="udirRrn" value="632810000888" inputmode="numeric" maxlength="12" /></label>
+            <label>Amount<span class="money"><input id="udirAmt" inputmode="decimal" value="500" /></span></label>
+            <button onclick="raiseUdirCase(this)">Raise UDIR case</button>
+          </div>
+          <div id="udirActions" class="hidden" style="margin-top:12px;">
+            <div class="row between"><strong>Case <span id="udirCaseId" class="mono"></span></strong><span id="udirState"></span></div>
+            <div class="row" style="margin-top:8px;">
+              <button class="secondary" onclick="moveUdirState(this, 'UNDER_REVIEW')">1. Move to review</button>
+              <button class="secondary" onclick="moveUdirState(this, 'REPRESENTMENT')">2. Representment</button>
+              <button onclick="approveUdirCase(this)">Approve &amp; settle adjustment</button>
+            </div>
+          </div>
+        </div>
       </section>`,
     scriptJs: CONSUMER_CONSOLE_SCRIPT,
   });

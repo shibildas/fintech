@@ -92,4 +92,20 @@ test.describe("Fintech 4-Rail Stack — Browser E2E Smoke Suite", () => {
     await page.goto("/p4/");
     await expect(page.locator("body")).toContainText(/Mandate|Subscription/i);
   });
+
+  test("New UI panels render cleanly across P1 (IMPS/NEFT/RTGS + ISO 20022), P2 (Vault Fingerprint), and P3 (NPCI UDIR)", async ({
+    page,
+  }) => {
+    await page.goto("/p1/");
+    await expect(page.locator("body")).toContainText("Bank rails & ISO 20022");
+    await expect(page.locator("#view-rails")).toContainText("ISO 20022 XML inspector");
+
+    await page.goto("/p2/");
+    await expect(page.locator("#vaultFpInput")).toBeAttached();
+    await expect(page.locator("body")).toContainText("Card vault fingerprint lookup");
+
+    await page.goto("/p3/");
+    await expect(page.locator("#udirCode")).toBeAttached();
+    await expect(page.locator("body")).toContainText("NPCI UDIR dispute");
+  });
 });

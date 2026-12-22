@@ -37,6 +37,12 @@ export function renderSwitchAdminHtml(activeCycleId: string): string {
         label: "Settlement",
         description: "Work out what each bank owes and check that every record matches.",
       },
+      {
+        id: "rails",
+        label: "Bank rails & ISO 20022",
+        description:
+          "Send IMPS, NEFT batch, or high-value RTGS transfers and inspect ISO 20022 XML.",
+      },
     ],
     loginAccounts: [
       {
@@ -136,6 +142,41 @@ export function renderSwitchAdminHtml(activeCycleId: string): string {
             <button class="secondary" onclick="runRecon(this)">2. Check records match</button>
           </div>
           <div id="reconCards"></div>
+        </div>
+      </section>
+
+      <section id="view-rails" class="view-pane hidden">
+        <div class="card">
+          <h3>Bank-to-bank rails (IMPS, NEFT, RTGS)</h3>
+          <p class="hint">IMPS settles instantly (up to ₹5,00,000), RTGS settles high-value transfers immediately (₹2,00,000+), and NEFT clears in 30-minute batches.</p>
+          <div class="row">
+            <label>Rail<select id="railType" onchange="syncRailDefaults()">
+              <option value="IMPS">IMPS (Instant, up to ₹5,00,000)</option>
+              <option value="NEFT">NEFT (30-min Batch Clearing)</option>
+              <option value="RTGS">RTGS (High-Value, ₹2,00,000+)</option>
+            </select></label>
+            <label>Amount<span class="money"><input id="railAmt" inputmode="decimal" value="500" /></span></label>
+            <label>Sender PIN<input id="railPin" type="password" inputmode="numeric" maxlength="6" value="1234" autocomplete="off" /></label>
+          </div>
+          <div class="row">
+            <button onclick="sendBankRail(this)">Send rail transfer</button>
+            <button id="clearNeftBtn" class="secondary hidden" onclick="clearNeftBatch(this)">Clear queued NEFT batch</button>
+          </div>
+          <div id="railResult"></div>
+        </div>
+        <div class="card">
+          <h3>ISO 20022 XML inspector (pacs.008 &amp; pacs.002)</h3>
+          <p class="hint">Preview the exact ISO 20022 credit transfer and status report XML generated from integer paise.</p>
+          <div class="row">
+            <label>Amount<span class="money"><input id="isoAmt" inputmode="decimal" value="2499.75" /></span></label>
+            <label>Bank status<select id="isoCode">
+              <option value="00">00 — Settled (ACSC)</option>
+              <option value="51">51 — Insufficient funds (RJCT / AM04)</option>
+              <option value="68">68 — Timeout (PDNG / TECH)</option>
+            </select></label>
+            <button class="secondary" onclick="previewIso20022(this)">Generate ISO 20022 XML</button>
+          </div>
+          <pre id="isoXmlPreview" class="mono" style="margin-top:12px;padding:12px;border-radius:8px;background:#0f172a;color:#e2e8f0;overflow:auto;max-height:260px;font-size:12px;display:none;"></pre>
         </div>
       </section>`,
     scriptJs: `
@@ -249,6 +290,57 @@ export function renderSwitchAdminHtml(activeCycleId: string): string {
             note: open === 0 ? "The switch and both banks agree on every payment." : "These payments are recorded differently by the switch and a bank. Check them before the banks settle.",
             details: [["Records checked", String(s.total_records ?? 0)], ["Matched", String(s.matched_count ?? 0)], ["Match rate", (s.match_rate_percent ?? 0) + "%"]] };
         });
+      }
+      let lastNeftBatchId = null;
+      function syncRailDefaults() {
+        const r = document.getElementById("railType").value;
+        document.getElementById("railAmt").value = r === "RTGS" ? "250000" : "500";
+      }
+      async function sendBankRail(btn) {
+        const rail = document.getElementById("railType").value;
+        const amountPaise = rupeesOf("railAmt");
+        const rawPin = document.getElementById("railPin").value.trim();
+        const res = await runAction(btn, null, "Sending", async () => {
+          const out = await api("POST", "/api/rails/transfer", { rail, amountPaise, rawPin });
+          const t = out.body?.transfer;
+          return {
+            ...out,
+            successText: t ? rail + " " + t.status + " (" + formatInr(t.amountPaise) + ")" : "Transfer submitted",
+            details: t ? [["Reference", t.referenceId], ["Status", t.status], ...(t.batchId ? [["NEFT Batch", t.batchId]] : [])] : undefined
+          };
+        });
+        const t = res?.body?.transfer;
+        if (t && t.batchId) {
+          lastNeftBatchId = t.batchId;
+          document.getElementById("clearNeftBtn").classList.remove("hidden");
+        }
+        if (res && res.status === 200) loadBalances(null);
+      }
+      async function clearNeftBatch(btn) {
+        if (!lastNeftBatchId) return;
+        const res = await runAction(btn, null, "Clearing batch", async () => {
+          const out = await api("POST", "/api/rails/neft/process", { batchId: lastNeftBatchId });
+          const s = out.body?.summary;
+          return {
+            ...out,
+            successText: s?.alreadyProcessed ? "Batch already cleared" : "Cleared " + (s?.settledCount ?? 0) + " NEFT transfer(s)",
+            details: s ? [["Batch ID", s.batchId], ["Settled total", formatInr(s.totalSettledPaise)]] : undefined
+          };
+        });
+        if (res && res.status === 200) loadBalances(null);
+      }
+      async function previewIso20022(btn) {
+        const amountPaise = rupeesOf("isoAmt");
+        const responseCode = document.getElementById("isoCode").value;
+        const res = await runAction(btn, null, "Generating", async () => {
+          const out = await api("POST", "/api/iso20022/preview", { amountPaise, responseCode });
+          return { ...out, successText: "Generated ISO 20022 pacs.008 & pacs.002 XML", details: false };
+        });
+        if (res && res.status === 200) {
+          const pre = document.getElementById("isoXmlPreview");
+          pre.style.display = "block";
+          pre.textContent = res.body.pacs008Xml + "\\n\\n" + res.body.pacs002Xml;
+        }
       }
     `,
   });

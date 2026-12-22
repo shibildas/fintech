@@ -7,6 +7,7 @@ import { CollectRequestEngine, PspLimitProfileEngine } from "./collect-and-limit
 import { RealTimeRiskEngine } from "./risk-engine.ts";
 import { VersionedShadowRiskEngine } from "./risk-shadow-mode.ts";
 import { ConsumerDisputeDesk } from "./dispute-desk.ts";
+import { UdirDisputeEngine } from "./udir-engine.ts";
 
 /**
  * Persistent context bootstrapper for Project 3 Consumer App, Risk Engine & Disputes (:3003).
@@ -19,6 +20,7 @@ export interface ConsumerHttpServerContext {
   risk: RealTimeRiskEngine;
   shadow: VersionedShadowRiskEngine;
   disputes: ConsumerDisputeDesk;
+  udir: UdirDisputeEngine;
   opsToken: string;
 }
 
@@ -108,6 +110,18 @@ export function createPersistentConsumerContext(options?: {
   }
 
   const disputes = new ConsumerDisputeDesk(dbPath("p3-disputes"));
+  const udir = new UdirDisputeEngine({
+    dbPath: dbPath("p3-udir"),
+    executeAdjustment: (req) => {
+      const res = p1.banks.BANKA.ledger.creditCustomerAccountByRrn({
+        rrn: req.idempotencyKey,
+        transactionId: req.idempotencyKey,
+        accountNumber: "987654324521",
+        amountPaise: req.amountPaise,
+      });
+      return { adjustmentRef: res.journal_id ?? req.idempotencyKey };
+    },
+  });
 
   const uiAuth = new UiAuthStore({
     db: psp.db,
@@ -136,6 +150,7 @@ export function createPersistentConsumerContext(options?: {
     risk,
     shadow,
     disputes,
+    udir,
     opsToken: options?.opsToken ?? process.env.P3_OPS_TOKEN ?? "p3_dev_ops_token_2026",
   };
 }

@@ -82,6 +82,15 @@ export function renderGatewayUiHtml(): string {
             </table>
           </div>
         </div>
+        <div class="card">
+          <h3>Card vault fingerprint lookup</h3>
+          <p class="hint">Check duplicate or repeat card usage using a vault-keyed HMAC fingerprint (<code>fp_...</code>) without ever exposing raw card numbers.</p>
+          <div class="row">
+            <label>Card fingerprint<input id="vaultFpInput" placeholder="fp_..." autocomplete="off" /></label>
+            <button class="secondary" onclick="lookupVaultFingerprint(this)">Check duplicate tokens</button>
+          </div>
+          <div id="vaultFpResult"></div>
+        </div>
       </section>
 
       <section id="view-checkout" class="view-pane hidden">
