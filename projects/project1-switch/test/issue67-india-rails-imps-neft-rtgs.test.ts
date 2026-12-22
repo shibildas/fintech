@@ -97,7 +97,7 @@ test("IndiaPaymentRailsEngine enforces IMPS ceiling, RTGS ₹2L floor, and idemp
   assert.equal(rtgsRes.status, "SETTLED");
   assert.equal(bankB.ledger.getBalance("ACCT_SUPPLIER_B").available_balance_paise, 26_500_000);
 
-  // 3. NEFT: Queues into 30-min batch, settles atomically, and re-running batch is a no-op
+  // 3. NEFT: Queues into the 30-min IST batch (10:15 UTC = 15:45 IST), settles, and re-running batch is a no-op
   const batchTime = new Date("2026-12-22T10:15:00.000Z");
   const q1 = rails.queueNeftTransfer({
     idempotencyKey: "neft_001",
@@ -120,20 +120,20 @@ test("IndiaPaymentRailsEngine enforces IMPS ceiling, RTGS ₹2L floor, and idemp
     now: batchTime,
   });
   assert.equal(q1.status, "QUEUED");
-  assert.equal(q1.batchId, "NEFT_20261222_1000");
-  assert.equal(q2.batchId, "NEFT_20261222_1000");
+  assert.equal(q1.batchId, "NEFT_20261222_1530");
+  assert.equal(q2.batchId, "NEFT_20261222_1530");
 
   // Balance unchanged before NEFT batch runs
   assert.equal(bankB.ledger.getBalance("ACCT_SUPPLIER_B").available_balance_paise, 26_500_000);
 
-  const summary1 = rails.processNeftBatch("NEFT_20261222_1000", batchTime);
+  const summary1 = rails.processNeftBatch("NEFT_20261222_1530", batchTime);
   assert.equal(summary1.alreadyProcessed, false);
   assert.equal(summary1.settledCount, 2);
   assert.equal(summary1.totalSettledPaise, 300_000);
   assert.equal(bankB.ledger.getBalance("ACCT_SUPPLIER_B").available_balance_paise, 26_800_000);
 
   // Re-running settled batch is strictly idempotent
-  const summary2 = rails.processNeftBatch("NEFT_20261222_1000", batchTime);
+  const summary2 = rails.processNeftBatch("NEFT_20261222_1530", batchTime);
   assert.equal(summary2.alreadyProcessed, true);
   assert.equal(summary2.settledCount, 0);
   assert.equal(bankB.ledger.getBalance("ACCT_SUPPLIER_B").available_balance_paise, 26_800_000);

@@ -1,6 +1,7 @@
-import crypto from "node:crypto";
 import { openDatabase, RoutingPrefixTrie, type PostgresDatabaseSync } from "@fintech/core";
 import {
+  assertPositiveIntegerPaise,
+  formatRupees,
   IMPS_MAX_AMOUNT_PAISE,
   RTGS_MIN_AMOUNT_PAISE,
   type BankSettlementPort,
@@ -11,28 +12,10 @@ import {
   type RailTransferRequest,
   type RailTransferResult,
 } from "./india-rails-types.ts";
+import { NeftBatchRailHandler } from "./india-rails-neft.ts";
 
 export * from "./india-rails-types.ts";
-
-/**
- * Computes the deterministic 30-minute NEFT clearing batch ID (`NEFT_YYYYMMDD_HHMM` UTC).
- */
-export function computeNeftBatchId(now: Date): string {
-  const yyyy = now.getUTCFullYear();
-  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(now.getUTCDate()).padStart(2, "0");
-  const hh = String(now.getUTCHours()).padStart(2, "0");
-  const slotMin = now.getUTCMinutes() < 30 ? "00" : "30";
-  return `NEFT_${yyyy}${mm}${dd}_${hh}${slotMin}`;
-}
-
-function assertPositiveIntegerPaise(amountPaise: number): void {
-  if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
-    throw Object.assign(new Error("Transfer amount must be a positive integer in paise"), {
-      statusCode: 400,
-    });
-  }
-}
+export { computeNeftBatchId, NeftBatchRailHandler } from "./india-rails-neft.ts";
 
 /**
  * SRP: Resolves banks in O(L) by IFSC prefix using `RoutingPrefixTrie`.
@@ -56,7 +39,8 @@ export class IfscBankDirectory implements IfscBankResolver {
 }
 
 /**
- * SRP: Executes an atomic debit -> credit (+ auto-reversal on credit failure) across two banks.
+ * SRP: Moves money between two banks in two idempotent legs (debit, then credit), reversing
+ * the debit when the credit fails. Each leg is keyed by the transfer's RRN.
  */
 export class GrossSettlementExecutor {
   private readonly resolver: IfscBankResolver;
@@ -65,30 +49,44 @@ export class GrossSettlementExecutor {
     this.resolver = resolver;
   }
 
-  public execute(rail: IndiaRailType, rrn: string, req: RailTransferRequest): RailTransferResult {
+  /**
+   * Debits the remitter (verifying the PIN). `replayed` is true when this RRN was debited before.
+   */
+  public debit(
+    rrn: string,
+    req: RailTransferRequest
+  ): { responseCode: string; replayed: boolean; reversed: boolean } {
     const remitterBank = this.resolver.resolveByIfsc(req.fromIfsc);
-    const beneficiaryBank = this.resolver.resolveByIfsc(req.toIfsc);
-    const now = req.now ?? new Date();
-    const nowIso = now.toISOString();
-
-    const debitRes = remitterBank.ledger.debitCustomerAccountByRrn({
+    const res = remitterBank.ledger.debitCustomerAccountByRrn({
       rrn,
       transactionId: rrn,
       accountNumber: req.fromAccountNumber,
       amountPaise: req.amountPaise,
       rawPin: req.fromPin,
-      now,
+      now: req.now ?? new Date(),
     });
-    if (debitRes.response_code !== "00") {
-      return {
-        rail,
-        referenceId: rrn,
-        status: "FAILED",
-        responseCode: debitRes.response_code,
-        amountPaise: req.amountPaise,
-      };
-    }
+    const replayed = res.replayed === true;
+    return {
+      responseCode: res.response_code,
+      replayed,
+      reversed: replayed && remitterBank.ledger.hasReversalForRrn(rrn),
+    };
+  }
 
+  /**
+   * Credits the beneficiary for an already-debited RRN; reverses the debit if the credit fails.
+   * Never credits an RRN whose debit was already reversed.
+   */
+  public creditOrReverse(
+    rrn: string,
+    req: Omit<RailTransferRequest, "fromPin">
+  ): { responseCode: string; settled: boolean } {
+    const remitterBank = this.resolver.resolveByIfsc(req.fromIfsc);
+    if (remitterBank.ledger.hasReversalForRrn(rrn)) {
+      return { responseCode: "REVERSED", settled: false };
+    }
+    const beneficiaryBank = this.resolver.resolveByIfsc(req.toIfsc);
+    const nowIso = (req.now ?? new Date()).toISOString();
     const creditRes = beneficiaryBank.ledger.creditCustomerAccountByRrn({
       rrn,
       transactionId: rrn,
@@ -98,229 +96,166 @@ export class GrossSettlementExecutor {
     });
     if (creditRes.response_code !== "00") {
       remitterBank.ledger.reverseDebitByRrn({ rrn, transactionId: `REV-${rrn}`, nowIso });
-      return {
-        rail,
-        referenceId: rrn,
-        status: "FAILED",
-        responseCode: creditRes.response_code,
-        amountPaise: req.amountPaise,
-      };
+      return { responseCode: creditRes.response_code, settled: false };
     }
+    return { responseCode: "00", settled: true };
+  }
 
+  /**
+   * Runs both legs immediately (IMPS/RTGS gross settlement).
+   */
+  public execute(rail: IndiaRailType, rrn: string, req: RailTransferRequest): RailTransferResult {
+    const base = { rail, referenceId: rrn, amountPaise: req.amountPaise };
+    const debit = this.debit(rrn, req);
+    if (debit.responseCode !== "00") {
+      return { ...base, status: "FAILED", responseCode: debit.responseCode };
+    }
+    if (debit.reversed) {
+      return { ...base, status: "FAILED", responseCode: "REVERSED" };
+    }
+    const credit = this.creditOrReverse(rrn, req);
     return {
-      rail,
-      referenceId: rrn,
-      status: "SETTLED",
-      responseCode: "00",
-      amountPaise: req.amountPaise,
+      ...base,
+      status: credit.settled ? "SETTLED" : "FAILED",
+      responseCode: credit.responseCode,
     };
+  }
+}
+
+/**
+ * SRP: Remembers the result of every IMPS/RTGS transfer by idempotency key, so a retry returns
+ * the first outcome instead of touching the bank ledgers again.
+ */
+export class RailTransferLog {
+  private readonly db: PostgresDatabaseSync;
+
+  constructor(db: PostgresDatabaseSync) {
+    this.db = db;
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS rail_transfers (
+        idempotency_key TEXT PRIMARY KEY,
+        rail TEXT NOT NULL,
+        reference_id TEXT NOT NULL,
+        amount_paise BIGINT NOT NULL,
+        status TEXT NOT NULL,
+        response_code TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  public get(idempotencyKey: string): RailTransferResult | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT rail, reference_id, amount_paise, status, response_code
+         FROM rail_transfers WHERE idempotency_key = ?`
+      )
+      .get(idempotencyKey) as
+      | {
+          rail: IndiaRailType;
+          reference_id: string;
+          amount_paise: number;
+          status: RailTransferResult["status"];
+          response_code: string;
+        }
+      | undefined;
+    return row
+      ? {
+          rail: row.rail,
+          referenceId: row.reference_id,
+          amountPaise: Number(row.amount_paise),
+          status: row.status,
+          responseCode: row.response_code,
+        }
+      : undefined;
+  }
+
+  public put(idempotencyKey: string, result: RailTransferResult, nowIso: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO rail_transfers
+           (idempotency_key, rail, reference_id, amount_paise, status, response_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING`
+      )
+      .run(
+        idempotencyKey,
+        result.rail,
+        result.referenceId,
+        result.amountPaise,
+        result.status,
+        result.responseCode,
+        nowIso
+      );
+  }
+}
+
+/**
+ * Template for immediate gross-settlement rails: validate, replay by idempotency key, settle.
+ */
+abstract class GrossRailHandler implements PaymentRailHandler {
+  public abstract readonly rail: "IMPS" | "RTGS";
+  private readonly executor: GrossSettlementExecutor;
+  private readonly log: RailTransferLog;
+
+  constructor(executor: GrossSettlementExecutor, log: RailTransferLog) {
+    this.executor = executor;
+    this.log = log;
+  }
+
+  protected abstract assertWithinRailLimits(amountPaise: number): void;
+
+  public submit(req: RailTransferRequest): RailTransferResult {
+    assertPositiveIntegerPaise(req.amountPaise);
+    this.assertWithinRailLimits(req.amountPaise);
+    const prior = this.log.get(req.idempotencyKey);
+    if (prior) {
+      if (prior.rail !== this.rail || prior.amountPaise !== req.amountPaise) {
+        throw Object.assign(
+          new Error("This idempotency key was already used for a different transfer"),
+          { statusCode: 409 }
+        );
+      }
+      return prior;
+    }
+    const result = this.executor.execute(this.rail, `${this.rail}-${req.idempotencyKey}`, req);
+    this.log.put(req.idempotencyKey, result, (req.now ?? new Date()).toISOString());
+    return result;
   }
 }
 
 /**
  * SRP + OCP: IMPS 24x7 P2A handler (RBI ceiling <= ₹5,00,000).
  */
-export class ImpsRailHandler implements PaymentRailHandler {
+export class ImpsRailHandler extends GrossRailHandler {
   public readonly rail = "IMPS" as const;
-  private readonly executor: GrossSettlementExecutor;
 
-  constructor(executor: GrossSettlementExecutor) {
-    this.executor = executor;
-  }
-
-  public submit(req: RailTransferRequest): RailTransferResult {
-    assertPositiveIntegerPaise(req.amountPaise);
-    if (req.amountPaise > IMPS_MAX_AMOUNT_PAISE) {
+  protected assertWithinRailLimits(amountPaise: number): void {
+    if (amountPaise > IMPS_MAX_AMOUNT_PAISE) {
       throw Object.assign(
-        new Error(`IMPS_ABOVE_MAX_AMOUNT: max ₹${IMPS_MAX_AMOUNT_PAISE / 100} allowed`),
+        new Error(
+          `IMPS allows up to ${formatRupees(IMPS_MAX_AMOUNT_PAISE)} per transfer. Use RTGS or NEFT for more (IMPS_ABOVE_MAX_AMOUNT)`
+        ),
         { statusCode: 400 }
       );
     }
-    return this.executor.execute("IMPS", `IMPS-${req.idempotencyKey}`, req);
   }
 }
 
 /**
  * SRP + OCP: RTGS high-value gross settlement handler (RBI floor >= ₹2,00,000).
  */
-export class RtgsRailHandler implements PaymentRailHandler {
+export class RtgsRailHandler extends GrossRailHandler {
   public readonly rail = "RTGS" as const;
-  private readonly executor: GrossSettlementExecutor;
 
-  constructor(executor: GrossSettlementExecutor) {
-    this.executor = executor;
-  }
-
-  public submit(req: RailTransferRequest): RailTransferResult {
-    assertPositiveIntegerPaise(req.amountPaise);
-    if (req.amountPaise < RTGS_MIN_AMOUNT_PAISE) {
+  protected assertWithinRailLimits(amountPaise: number): void {
+    if (amountPaise < RTGS_MIN_AMOUNT_PAISE) {
       throw Object.assign(
-        new Error(`RTGS_BELOW_MIN_AMOUNT: minimum ₹${RTGS_MIN_AMOUNT_PAISE / 100} required`),
+        new Error(
+          `RTGS is for ${formatRupees(RTGS_MIN_AMOUNT_PAISE)} or more. Use IMPS or NEFT for smaller amounts (RTGS_BELOW_MIN_AMOUNT)`
+        ),
         { statusCode: 400 }
       );
     }
-    return this.executor.execute("RTGS", `RTGS-${req.idempotencyKey}`, req);
-  }
-}
-
-/**
- * SRP + OCP: NEFT half-hourly batch clearing handler with idempotent batch settlement.
- */
-export class NeftBatchRailHandler implements PaymentRailHandler {
-  public readonly rail = "NEFT" as const;
-  private readonly db: PostgresDatabaseSync;
-  private readonly resolver: IfscBankResolver;
-  private readonly executor: GrossSettlementExecutor;
-
-  constructor(
-    db: PostgresDatabaseSync,
-    resolver: IfscBankResolver,
-    executor: GrossSettlementExecutor
-  ) {
-    this.db = db;
-    this.resolver = resolver;
-    this.executor = executor;
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS neft_batch_queue (
-        idempotency_key TEXT PRIMARY KEY,
-        batch_id TEXT NOT NULL,
-        utr TEXT NOT NULL,
-        from_ifsc TEXT NOT NULL,
-        from_account TEXT NOT NULL,
-        from_pin TEXT NOT NULL,
-        to_ifsc TEXT NOT NULL,
-        to_account TEXT NOT NULL,
-        amount_paise BIGINT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('QUEUED', 'SETTLED', 'FAILED')),
-        response_code TEXT,
-        created_at TEXT NOT NULL,
-        settled_at TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_neft_batch_status ON neft_batch_queue(batch_id, status);
-    `);
-  }
-
-  public submit(req: RailTransferRequest): RailTransferResult {
-    assertPositiveIntegerPaise(req.amountPaise);
-    this.resolver.resolveByIfsc(req.fromIfsc);
-    this.resolver.resolveByIfsc(req.toIfsc);
-
-    const existing = this.db
-      .prepare(
-        `SELECT batch_id, utr, status, response_code, amount_paise FROM neft_batch_queue WHERE idempotency_key = ?`
-      )
-      .get(req.idempotencyKey) as
-      | {
-          batch_id: string;
-          utr: string;
-          status: "QUEUED" | "SETTLED" | "FAILED";
-          response_code: string | null;
-          amount_paise: number;
-        }
-      | undefined;
-
-    if (existing) {
-      return {
-        rail: "NEFT",
-        referenceId: existing.utr,
-        status: existing.status,
-        responseCode: existing.response_code ?? "00",
-        batchId: existing.batch_id,
-        amountPaise: Number(existing.amount_paise),
-      };
-    }
-
-    const now = req.now ?? new Date();
-    const batchId = computeNeftBatchId(now);
-    const utr = `NEFT-${crypto.randomUUID().slice(0, 10).toUpperCase()}`;
-
-    this.db
-      .prepare(
-        `INSERT INTO neft_batch_queue (
-          idempotency_key, batch_id, utr, from_ifsc, from_account, from_pin,
-          to_ifsc, to_account, amount_paise, status, response_code, created_at, settled_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', NULL, ?, NULL)`
-      )
-      .run(
-        req.idempotencyKey,
-        batchId,
-        utr,
-        req.fromIfsc,
-        req.fromAccountNumber,
-        req.fromPin,
-        req.toIfsc,
-        req.toAccountNumber,
-        req.amountPaise,
-        now.toISOString()
-      );
-
-    return {
-      rail: "NEFT",
-      referenceId: utr,
-      status: "QUEUED",
-      responseCode: "00",
-      batchId,
-      amountPaise: req.amountPaise,
-    };
-  }
-
-  public processBatch(batchId: string, now = new Date()): NeftBatchSummary {
-    const queued = this.db
-      .prepare(`SELECT * FROM neft_batch_queue WHERE batch_id = ? AND status = 'QUEUED'`)
-      .all(batchId) as Array<{
-      idempotency_key: string;
-      utr: string;
-      from_ifsc: string;
-      from_account: string;
-      from_pin: string;
-      to_ifsc: string;
-      to_account: string;
-      amount_paise: number;
-    }>;
-
-    if (queued.length === 0) {
-      return {
-        batchId,
-        settledCount: 0,
-        failedCount: 0,
-        totalSettledPaise: 0,
-        alreadyProcessed: true,
-      };
-    }
-
-    let settledCount = 0;
-    let failedCount = 0;
-    let totalSettledPaise = 0;
-    const nowIso = now.toISOString();
-
-    for (const row of queued) {
-      const result = this.executor.execute("NEFT", row.utr, {
-        idempotencyKey: row.idempotency_key,
-        fromIfsc: row.from_ifsc,
-        fromAccountNumber: row.from_account,
-        fromPin: row.from_pin,
-        toIfsc: row.to_ifsc,
-        toAccountNumber: row.to_account,
-        amountPaise: Number(row.amount_paise),
-        now,
-      });
-
-      const finalStatus = result.status === "SETTLED" ? "SETTLED" : "FAILED";
-      this.db
-        .prepare(
-          `UPDATE neft_batch_queue SET status = ?, response_code = ?, settled_at = ? WHERE idempotency_key = ?`
-        )
-        .run(finalStatus, result.responseCode, nowIso, row.idempotency_key);
-
-      if (finalStatus === "SETTLED") {
-        settledCount += 1;
-        totalSettledPaise += result.amountPaise;
-      } else {
-        failedCount += 1;
-      }
-    }
-
-    return { batchId, settledCount, failedCount, totalSettledPaise, alreadyProcessed: false };
   }
 }
 
@@ -336,9 +271,10 @@ export class IndiaPaymentRailsEngine {
   constructor(dbPath = ":memory:") {
     this.db = openDatabase(dbPath);
     const executor = new GrossSettlementExecutor(this.directory);
+    const log = new RailTransferLog(this.db);
     this.neftHandler = new NeftBatchRailHandler(this.db, this.directory, executor);
-    this.registerRailHandler(new ImpsRailHandler(executor));
-    this.registerRailHandler(new RtgsRailHandler(executor));
+    this.registerRailHandler(new ImpsRailHandler(executor, log));
+    this.registerRailHandler(new RtgsRailHandler(executor, log));
     this.registerRailHandler(this.neftHandler);
   }
 
